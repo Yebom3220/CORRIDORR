@@ -36,3 +36,9 @@ exclude = [
   '^https?://cowrie\.exchange',
   '^https?://anchors\.stellar\.org',
 ]
+
+# github.com file pages often answer 503 to CI runners. Check the same file on
+# raw.githubusercontent.com instead; a missing file still fails with 404.
+remap = [
+  'https://github\.com/([^/]+)/([^/]+)/blob/([^#?]+).* https://raw.githubusercontent.com/$1/$2/$3',
+]
