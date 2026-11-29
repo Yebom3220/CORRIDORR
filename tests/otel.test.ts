@@ -174,7 +174,7 @@ describe("otelMetrics", () => {
 describe("otelLogger", () => {
   function recorder() {
     const records: LogRecord[] = [];
-    const logger: OtelLogsLogger = { emit: (r) => void records.push(r) };
+    const logger: OtelLogsLogger = { emit: (r) => void records.push(r), enabled: () => true };
     return { logger, records };
   }
 
