@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowRight, Boxes, ShieldCheck, Repeat, Activity, Info, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { CorridorCard } from "@/components/CorridorCard";
+import { LatestRealRun } from "@/components/LatestRealRun";
 import { LivenessLegend } from "@/components/LivenessLegend";
 import { AttestedAnchorsSection } from "@/components/AttestedAnchorsSection";
 import { NetworkSwitch } from "@/components/NetworkSwitch";
@@ -12,6 +13,7 @@ import { corridors, liveness } from "@/lib/corridors";
 import { NETWORK_LABEL, type NetworkId } from "@/lib/network";
 import { fetchRateSummaries } from "@/lib/rate-summaries";
 import { buildRateHistory } from "@/lib/rates";
+import { latestReferenceRun } from "@/lib/reference-runs";
 import { fetchAttestations, registryId, REGISTRY_NETWORK } from "@/lib/registry";
 
 // Anchor facts are read from the chain at request time, not baked in at build.
@@ -64,6 +66,10 @@ export default async function Home() {
             </Button>
           </Link>
         </div>
+      </section>
+
+      <section aria-labelledby="latest-run-heading">
+        <LatestRealRun run={latestReferenceRun()} />
       </section>
 
       {/* Features */}
