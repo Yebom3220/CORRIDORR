@@ -18,6 +18,8 @@ Before initiating mainnet deployment, the following milestones must be fully met
 3. **4 Weeks of Unbroken Testnet Attestations**:
    - Maintain a minimum of 4 consecutive weeks of green, scheduled daily attestations via `.github/workflows/attest-anchors.yml` against live anchors.
    - Confirm that flappings or network blips are accurately reported without contract reverts or unhandled exceptions.
+   - **Window status (recorded 2026-11-29): not running.** The window started on 2026-11-17, when the testnet contracts were upgraded and the attest job passed again. Scheduled runs have failed since 2026-11-25 because the deployed contracts are behind `main` (missing the receive-limit functions), so the window is broken.
+   - **Start date and earliest deploy date**: the window restarts on the first green scheduled run after an admin upgrades both contracts (`pnpm upgrade:registry`, then `--contract attester`). The earliest possible deploy date is 28 days after that run: no earlier than **2026-12-28**.
 
 ---
 
