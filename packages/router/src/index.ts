@@ -189,6 +189,10 @@ export {
   type LaneCheckStep,
   type LaneStatus,
 } from "./lane-check";
+
+// Lane check results kept for 24 hours, refreshed in the background (#633).
+export { LaneCheckCache, DEFAULT_LANE_CACHE_TTL_MS } from "./lane-cache";
+export type { LaneCheckCacheOptions } from "./lane-cache";
 export { appendOptionReason, formatOptionReason, summarizeOptionReasons } from "./reasons";
 export type { OptionReasonStep, ReasonedOption, SummarizedOptionReason } from "./reasons";
 export {
