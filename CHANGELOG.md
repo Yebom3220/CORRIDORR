@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — `corridor new --from-registry` and an anchor listing request (#670, #671)
+
+- `corridor new --from-registry <domain>` writes a draft manifest from the on-chain attestation.
+  What the registry does not hold is left as a `TODO` that fails validation.
+- An "Add my anchor" issue template and a README section on asking to be listed.
+
 ### Added — lane check cache (#633)
 
 - `LaneCheckCache` in `@corridor/router` keeps a lane check result for 24 hours and refreshes it in
