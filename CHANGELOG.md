@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Changed — anchor cards the probe could not read come last
+
+- The dashboard lists anchors whose `stellar.toml` was read first. An anchor whose toml was never
+  probed now says "stellar.toml not probed" instead of "no SEP endpoints".
+
 ### Added — latest nightly payment on the dashboard, and a docs link check (#586, #587)
 
 - The dashboard shows the newest nightly testnet run: outcome, state trail, workflow run and

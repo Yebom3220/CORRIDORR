@@ -10,7 +10,7 @@ import { type AnchorAttestation, STALE_AFTER_LEDGERS } from "./registry";
 
 const ZERO_HASH = "0".repeat(64);
 
-export type AnchorBadge = "serves-sep31" | "stale" | "unreachable" | "no-sep31";
+export type AnchorBadge = "serves-sep31" | "stale" | "unreachable" | "not-probed" | "no-sep31";
 
 export interface AnchorCardCopy {
   sepsLabel: string;
@@ -24,6 +24,15 @@ export function tomlUnreachable(anchor: AnchorAttestation): boolean {
   return anchor.probesRun.includes("toml_fetch") && !anchor.probesPassed.includes("toml_fetch");
 }
 
+/**
+ * Anchors whose toml the probe read come first, so the cards with real results
+ * lead. Within each group the incoming order is kept. Returns a new array.
+ */
+export function sortAnchorsForDisplay<A extends AnchorAttestation>(anchors: readonly A[]): A[] {
+  const unread = (a: A) => (a.probesPassed.includes("toml_fetch") ? 0 : 1);
+  return [...anchors].sort((a, b) => unread(a) - unread(b));
+}
+
 export function anchorCardCopy(anchor: AnchorAttestation, staleOverride?: boolean): AnchorCardCopy {
   const stale = staleOverride ?? anchor.staleness > STALE_AFTER_LEDGERS;
   const unreachable = tomlUnreachable(anchor);
@@ -34,6 +43,10 @@ export function anchorCardCopy(anchor: AnchorAttestation, staleOverride?: boolea
   if (unreachable) {
     sepsLabel = "stellar.toml unreachable from the probe";
     badge = "unreachable";
+  } else if (!anchor.probesRun.includes("toml_fetch") && !anchor.servesSep31) {
+    // Never asked is not the same as "advertises nothing".
+    sepsLabel = "stellar.toml not probed";
+    badge = "not-probed";
   } else {
     sepsLabel = anchor.seps.length
       ? anchor.seps.map((n) => `SEP-${n}`).join(" · ")

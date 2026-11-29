@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { anchorCardCopy } from "../web/lib/anchor-card-copy";
+import { anchorCardCopy, sortAnchorsForDisplay } from "../web/lib/anchor-card-copy";
 import type { AnchorAttestation } from "../web/lib/registry";
 
 const G = "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5";
@@ -89,5 +89,37 @@ describe("AnchorCard renders the computed copy", () => {
     expect(source).not.toContain(
       'anchor.seps.length ? anchor.seps.map((n) => `SEP-${n}`).join(" · ") : "no SEP endpoints"',
     );
+  });
+});
+
+describe("AnchorCard copy: toml never probed", () => {
+  it("does not claim the anchor has no SEP endpoints", () => {
+    const copy = anchorCardCopy({ ...base, probesRun: [] }, false);
+    expect(copy.sepsLabel).toBe("stellar.toml not probed");
+    expect(copy.badge).toBe("not-probed");
+  });
+});
+
+describe("sortAnchorsForDisplay", () => {
+  const read = {
+    ...base,
+    probesPassed: ["toml_fetch"],
+    tomlHash: REAL_HASH,
+  } as AnchorAttestation;
+
+  it("puts anchors with a read toml first, keeping order within each group", () => {
+    const input = [
+      { ...base, domain: "b.example" },
+      { ...read, domain: "a.example" },
+      { ...base, domain: "d.example" },
+      { ...read, domain: "c.example" },
+    ];
+    expect(sortAnchorsForDisplay(input).map((a) => a.domain)).toEqual([
+      "a.example",
+      "c.example",
+      "b.example",
+      "d.example",
+    ]);
+    expect(input[0]!.domain).toBe("b.example");
   });
 });

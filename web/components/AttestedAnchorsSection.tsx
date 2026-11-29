@@ -3,6 +3,7 @@
 import { useId, useMemo, useSyncExternalStore } from "react";
 import { RotateCcw, Search } from "lucide-react";
 import { AnchorCard } from "@/components/AnchorCard";
+import { sortAnchorsForDisplay } from "@/lib/anchor-card-copy";
 import {
   EMPTY_FILTERS,
   SEP_OPTIONS,
@@ -54,7 +55,10 @@ export function AttestedAnchorsSection({
   );
   const filters = useMemo(() => parseFilters(search), [search]);
   const choices = useMemo(() => filterChoices(anchors), [anchors]);
-  const shown = useMemo(() => anchors.filter((a) => matchesFilters(a, filters)), [anchors, filters]);
+  const shown = useMemo(
+    () => sortAnchorsForDisplay(anchors.filter((a) => matchesFilters(a, filters))),
+    [anchors, filters],
+  );
   const active = hasFilters(filters);
   const id = useId();
 

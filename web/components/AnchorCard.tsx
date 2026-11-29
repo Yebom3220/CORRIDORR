@@ -51,6 +51,10 @@ export function AnchorCard({
             <Badge variant="default">
               <CircleHelp size={12} /> stellar.toml unreachable
             </Badge>
+          ) : copy.badge === "not-probed" ? (
+            <Badge variant="default">
+              <CircleHelp size={12} /> SEP-31 unknown
+            </Badge>
           ) : (
             <Badge variant="default">
               <CircleSlash size={12} /> no SEP-31
