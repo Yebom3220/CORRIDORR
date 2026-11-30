@@ -249,6 +249,7 @@ export function loadCorridorsFromDir(dir: string): LoadedCorridors {
 /** The part of PostgresRateHistoryStore rate history needs. */
 export interface RateSampleReader {
   list(filter: {
+    network: "testnet" | "public";
     sellAsset: string;
     buyAsset: string;
     anchorDomain: string;
@@ -264,8 +265,9 @@ export interface RateSampleReader {
  * through flagged; the estimate leaves them out.
  */
 export function rateHistoryFrom(reader: RateSampleReader): RateHistorySource {
-  return async ({ receivingDomain, sellAsset, buyAsset, sinceMs }) => {
+  return async ({ network, receivingDomain, sellAsset, buyAsset, sinceMs }) => {
     const rows = await reader.list({
+      network,
       sellAsset,
       buyAsset,
       anchorDomain: receivingDomain,

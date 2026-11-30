@@ -42,6 +42,7 @@
 //   DATABASE_URL=postgres://...                  # required; migrated on start
 //   STELLAR_NETWORK=testnet                      # testnet | public; registry + SEP-38 network
 //   RATE_COLLECTOR_SEP38_ANCHORS=a.com,b.org     # extra anchors to poll (optional)
+//   RATE_COLLECTOR_SEP38_CONFIG=config/sep38-anchors.json  # anchors to poll, per network
 //   RATE_COLLECTOR_DEX_PAIRS=config/dex-pairs.json
 //   RATE_COLLECTOR_REFERENCE_FX_PAIRS=config/reference-fx-pairs.json
 //   RATE_COLLECTOR_INTERVAL_MS=900000            # 15 minutes (default)
@@ -71,6 +72,7 @@ import {
   parseCollectorInterval,
   parseCollectorJitter,
   parseRetentionDays,
+  parseSep38AnchorsConfig,
   pollSep38Prices,
   type CollectorStep,
   type DexPairConfig,
@@ -243,10 +245,24 @@ async function main(): Promise<void> {
   const runOnStart =
     process.env.RATE_COLLECTOR_RUN_ON_START !== "0" &&
     process.env.RATE_COLLECTOR_RUN_ON_START !== "false";
-  const sep38Anchors = (process.env.RATE_COLLECTOR_SEP38_ANCHORS ?? "")
-    .split(",")
-    .map((d) => d.trim())
-    .filter((d) => d !== "");
+  // Configured anchors for this network, plus any named in the environment. Without
+  // a registry on a network (mainnet today) these are the only ones polled.
+  const configuredAnchors = parseSep38AnchorsConfig(
+    readFileSync(
+      repoPath(process.env.RATE_COLLECTOR_SEP38_CONFIG || "config/sep38-anchors.json"),
+      "utf8",
+    ),
+    network,
+  );
+  const sep38Anchors = [
+    ...new Set([
+      ...configuredAnchors,
+      ...(process.env.RATE_COLLECTOR_SEP38_ANCHORS ?? "")
+        .split(",")
+        .map((d) => d.trim())
+        .filter((d) => d !== ""),
+    ]),
+  ];
   const dexPairsPath = repoPath(
     process.env.RATE_COLLECTOR_DEX_PAIRS || "config/dex-pairs.json",
   );

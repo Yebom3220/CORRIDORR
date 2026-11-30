@@ -285,6 +285,32 @@ export async function resolveSep38QuoteServer(
   };
 }
 
+/**
+ * The anchors a config file names for one network: a JSON array of
+ * `{ network, domain }`. An anchor belongs to the network its own stellar.toml
+ * declares, so naming it under another would mix the two kinds of price.
+ */
+export function parseSep38AnchorsConfig(json: string, network: RateNetwork): string[] {
+  const entries: unknown = JSON.parse(json);
+  if (!Array.isArray(entries)) throw new RangeError("SEP-38 anchors config must be an array");
+  const out: string[] = [];
+  entries.forEach((entry, i) => {
+    const { network: on, domain } = (entry ?? {}) as { network?: unknown; domain?: unknown };
+    if (!(RATE_NETWORKS as readonly unknown[]).includes(on)) {
+      throw new RangeError(
+        `SEP-38 anchors config entry ${i}: network must be testnet or public`,
+      );
+    }
+    if (typeof domain !== "string" || !isCanonicalDomain(domain)) {
+      throw new RangeError(
+        `SEP-38 anchors config entry ${i}: domain must be a bare host name`,
+      );
+    }
+    if (on === network && !out.includes(domain)) out.push(domain);
+  });
+  return out;
+}
+
 /** The Stellar assets a SEP-38 `GET /info` body lists, in order. Other entries are ignored. */
 export function stellarAssetsFromInfo(body: unknown): string[] {
   const assets = (body as { assets?: unknown } | null)?.assets;

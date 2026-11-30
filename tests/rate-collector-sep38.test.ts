@@ -12,6 +12,8 @@ import {
   type RateSampleRecorder,
   type Sep38AttestationSource,
 } from "@corridor/engine";
+import { readFileSync } from "node:fs";
+import { parseSep38AnchorsConfig } from "../packages/engine/src/rate-collector-sep38";
 
 const USDC = "stellar:USDC:GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN";
 const EURC = "stellar:EURC:GDHU6WRG4IEQXM5NZ4BMPKOXHW76MZM4Y2IEMFDVXBSDP6SJY4ITNPP2";
@@ -600,5 +602,25 @@ describe("attested anchors from the registry", () => {
     });
     expect(result.registryError).toMatch(/rpc down/);
     expect(result.recorded).toBe(1);
+  });
+});
+
+describe("config/sep38-anchors.json (#702)", () => {
+  it("lists real anchors per network, and gives each network only its own", () => {
+    const json = readFileSync(
+      new URL("../config/sep38-anchors.json", import.meta.url),
+      "utf8",
+    );
+    expect(parseSep38AnchorsConfig(json, "public")).toContain("mint.zeam.money");
+    expect(parseSep38AnchorsConfig(json, "testnet")).not.toContain("mint.zeam.money");
+  });
+
+  it.each([
+    ["not a list", "{}"],
+    ["an unknown network", '[{"network":"mainnet","domain":"a.example"}]'],
+    ["a URL for a domain", '[{"network":"public","domain":"https://a.example"}]'],
+    ["an empty entry", "[null]"],
+  ])("rejects %s", (_name, json) => {
+    expect(() => parseSep38AnchorsConfig(json, "public")).toThrow(RangeError);
   });
 });

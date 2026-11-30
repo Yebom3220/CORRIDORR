@@ -7,6 +7,16 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — mainnet rate collection (#702)
+
+- `config/sep38-anchors.json` lists the anchors to poll per network; `mint.zeam.money` is the
+  first on `public`.
+
+### Fixed — estimates no longer read the other network's prices
+
+- `RateHistorySource` is now given the `network` the corridor settles on, and `corridor routes`
+  filters rate samples by it.
+
 ### Added — daily rate summary (#595)
 
 - The rate collector writes min, P25, median, P75, max and count per series and day to

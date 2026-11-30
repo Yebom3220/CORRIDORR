@@ -51,6 +51,8 @@ type OptionProtocol = RouteOption["protocol"];
 
 /** Where an `estimated` price's history comes from (RFC 0004 §3). */
 export type RateHistorySource = (series: {
+  /** The network the payment settles on. Prices seen on the other never count. */
+  readonly network: "testnet" | "public";
   /** The receiving anchor whose prices the samples are. */
   readonly receivingDomain: string;
   /** SEP-38 sell asset, e.g. `stellar:USDC:G…`. */
@@ -376,6 +378,7 @@ export async function planRoutes(
       // sitting on the span boundary is not cut off (see estimated-price.ts).
       const lookbackDays = Math.max(windowDays, DEFAULT_MIN_ESTIMATE_SPAN_DAYS) + 1;
       const history = await opts.rateHistory({
+        network: c.corridor.settlement.network,
         receivingDomain: c.receivingDomain,
         sellAsset,
         buyAsset: destAsset,
