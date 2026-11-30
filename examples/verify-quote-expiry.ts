@@ -14,8 +14,10 @@
 // anchor, and is the sibling of `pnpm verify:corridor` (which proves the happy
 // path against the same stack):
 //
-//   1. request a FIRM SEP-38 quote with a short `expire_after`, so the anchor
-//      itself issues an `expires_at` seconds away (not a mock's constant);
+//   1. request a FIRM SEP-38 quote with a short `expire_after`, then read it
+//      back, so the `expires_at` used is the one the anchor has on record. The
+//      reference server ignores `expire_after`; arm
+//      `scripts/reference-anchor.sh faults quote-expiry=10` first, as CI does;
 //   2. wait past that `expires_at`;
 //   3. start the payment with that quote — `quote()` refuses it with
 //      `QUOTE_EXPIRED` before comply/open/settle are reached.
@@ -159,7 +161,21 @@ async function requestShortQuote(
       sell_amount?: string;
       buy_amount?: string;
     };
-    const expiresAt = j.expires_at ? Date.parse(j.expires_at) : Number.NaN;
+    let expiresAt = j.expires_at ? Date.parse(j.expires_at) : Number.NaN;
+    if (j.id) {
+      // What the anchor has on record is what it will honour. The reference server
+      // ignores `expire_after`, and CI shortens the stored quote instead (see the
+      // quote-expiry job), which the reply to the POST cannot show.
+      const stored = await fetch(`${server}/quote/${encodeURIComponent(j.id)}`, {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      if (stored.ok) {
+        const at = Date.parse(
+          ((await stored.json()) as { expires_at?: string }).expires_at ?? "",
+        );
+        if (Number.isFinite(at) && !(at >= expiresAt)) expiresAt = at;
+      }
+    }
     if (!j.id || !j.sell_amount || !j.buy_amount || !Number.isFinite(expiresAt)) {
       return fail(
         "QUOTE_UNAVAILABLE",

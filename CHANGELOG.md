@@ -7,6 +7,15 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Changed — the nightly pays three amounts (#679)
+
+- `reference-corridor` runs 1.50, 5.00 and 9.99 USDC, each with its own job-summary block.
+
+### Fixed — the nightly quote-expiry job
+
+- It had failed since 2026-11-22: the reference server ignores `expire_after`. The job now
+  shortens the quote on the anchor's side and the scenario reads the quote back.
+
 ### Added — the wallet route checks the recipient before sending (#648)
 
 - `WalletAdapter` refuses a recipient account that does not exist or lacks an authorised

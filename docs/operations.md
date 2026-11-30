@@ -270,6 +270,15 @@ moving twice, and also exits `5`. The verdict, the trail, the settlement and
 that count are appended to `$GITHUB_STEP_SUMMARY` (`SUMMARY_FILE` outside
 Actions) under the title in `SCENARIO`.
 
+The nightly pays three amounts, 1.50, 5.00 and 9.99 USDC (#679): just above the
+reference server's fixed 1.00 fee, a middle value, and just under its 10 USDC
+maximum. Each has its own job-summary block, one failure does not stop the
+others, and the night is recorded as a failure if any of them failed.
+
+The same workflow's `quote-expiry` job runs `pnpm verify:quote-expiry` with
+`scripts/reference-anchor.sh faults quote-expiry=10` armed, because the reference
+server ignores the expiry a client asks for. Arm it the same way by hand.
+
 #### The published run history
 
 The nightly `reference-corridor` workflow appends one machine-readable record
