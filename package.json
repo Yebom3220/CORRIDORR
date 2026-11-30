@@ -52,6 +52,7 @@
     "registry:read": "tsx examples/read-registry.ts",
     "registry:staleness": "tsx examples/check-staleness.ts",
     "registry:history": "tsx examples/registry-history.ts",
+    "deploy:registry": "tsx scripts/deploy-registry.ts",
     "upgrade:registry": "tsx scripts/upgrade-registry.ts",
     "preflight:registry": "tsx scripts/preflight-registry.ts",
     "attest": "tsx examples/attest.ts",
