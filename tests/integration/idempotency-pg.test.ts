@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   PostgresIdempotencyStore,
+  PostgresRateHistoryStore,
   migrate,
   type Queryable,
   type StoredRun,
@@ -499,5 +500,34 @@ run("PostgresIdempotencyStore.list (live Postgres, #267)", () => {
     await migrate(db());
     await seed("after", "2026-01-01T00:00:00Z");
     expect((await new PostgresIdempotencyStore(db()).list({ limit: 1 })).runs).toHaveLength(1);
+  });
+});
+
+run("own_payment samples (live Postgres, #594)", () => {
+  it("keeps one sample per run however often it is recorded", async () => {
+    const { Pool } = await import("pg");
+    const pool = new Pool({ connectionString: url });
+    try {
+      await migrate(pool as unknown as Queryable);
+      await pool.query("delete from rate_samples where run_id = 'run-594'");
+      const history = new PostgresRateHistoryStore(pool as unknown as Queryable);
+      const sample = {
+        network: "testnet",
+        sellAsset: "stellar:native",
+        buyAsset: "iso4217:ARS",
+        source: "own_payment",
+        anchorDomain: "d.example",
+        rate: "985.005",
+        runId: "run-594",
+      } as const;
+      expect(await history.record({ ...sample, sampledAt: 1_000 })).toBe(true);
+      // A resumed run records the same payment at a later instant.
+      expect(await history.record({ ...sample, sampledAt: 2_000 })).toBe(false);
+      expect(
+        (await history.recordFlaggingOutliers({ ...sample, sampledAt: 3_000 })).stored,
+      ).toBe(false);
+    } finally {
+      await pool.end();
+    }
   });
 });

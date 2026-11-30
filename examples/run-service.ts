@@ -59,6 +59,7 @@ import {
   InMemoryIdempotencyStore,
   PostgresAuditSink,
   PostgresIdempotencyStore,
+  PostgresRateHistoryStore,
   PrometheusMetrics,
   consoleLogger,
   defaultSep31Gate,
@@ -122,6 +123,7 @@ function loadCorridors(): Map<string, Corridor> {
 async function buildStore(): Promise<{
   store: IdempotencyStore;
   audit: AuditSink;
+  rateHistory?: EngineDeps["rateHistory"];
   close: () => Promise<void>;
 }> {
   const dbUrl = process.env.DATABASE_URL;
@@ -137,9 +139,15 @@ async function buildStore(): Promise<{
   const pool = new Pool({ connectionString: dbUrl });
   await migrate(pool);
   console.log("• idempotency + audit: Postgres (migrated)");
+  // Completed payments add to the rate history the planner estimates from, flagged
+  // for outliers like the collector's samples.
+  const history = new PostgresRateHistoryStore(pool);
   return {
     store: new PostgresIdempotencyStore(pool),
     audit: new PostgresAuditSink(pool),
+    rateHistory: {
+      record: async (sample) => (await history.recordFlaggingOutliers(sample)).stored,
+    },
     close: () => pool.end(),
   };
 }
@@ -237,7 +245,7 @@ async function main(): Promise<void> {
     horizonUrl,
     allowedNetworks: allowMainnet() ? ["testnet", "public"] : ["testnet"],
   });
-  const { store, audit, close } = await buildStore();
+  const { store, audit, rateHistory, close } = await buildStore();
   const metrics = new PrometheusMetrics();
   const adapters = buildAdapterRegistry(sep10);
   validateCorridors(corridors, adapters);
@@ -250,6 +258,7 @@ async function main(): Promise<void> {
     submitter,
     idempotency: store,
     audit,
+    ...(rateHistory ? { rateHistory } : {}),
     logger: consoleLogger,
     metrics,
     trustManifestWithoutAttestation: true,

@@ -66,6 +66,8 @@ import type {
 } from "@corridor/adapter-kit";
 import { defaultStrategies } from "./ports";
 import { checkCompatibility } from "./compat";
+import { recordOwnPaymentRate } from "./own-payment-rate";
+import type { RateSampleRecorder } from "./rate-collector-sep38";
 import {
   noopMetrics,
   silentLogger,
@@ -187,6 +189,13 @@ export interface EngineDeps {
    * Default setting for runs executed with these deps.
    */
   guaranteeEstimates?: boolean;
+  /**
+   * Where to record what a completed payment actually paid out per unit sent
+   * (an `own_payment` rate sample, RFC 0004 §3), normally a
+   * `PostgresRateHistoryStore`. Omit it and nothing is recorded. A failed write
+   * is logged and never fails the payment.
+   */
+  rateHistory?: RateSampleRecorder;
 }
 
 export interface RunResult {
@@ -1079,6 +1088,23 @@ async function runAttempt(
       }
     }
 
+    // Before the transition, not after it: these amounts exist only in this
+    // status. A crash from here on resumes without them, and a crash before the
+    // transition records again, which the store ignores.
+    if (deps.rateHistory) {
+      await recordOwnPaymentRate(
+        deps.rateHistory,
+        {
+          corridor,
+          runId: run.idempotencyKey,
+          receivingDomain: run.receivingDomain,
+          status: r.value,
+          at: now(),
+        },
+        deps.logger ?? silentLogger,
+      );
+    }
+
     {
       const t = await advance("reconciled");
       if (!t.ok) return die(t.error);
@@ -1964,6 +1990,19 @@ async function resumeRun(
       metrics: deps.metrics,
     });
     if (!reconciled.ok) return context.finishFailure(reconciled.error);
+    if (deps.rateHistory) {
+      await recordOwnPaymentRate(
+        deps.rateHistory,
+        {
+          corridor,
+          runId: run.idempotencyKey,
+          receivingDomain: run.receivingDomain,
+          status: reconciled.value,
+          at: now(),
+        },
+        deps.logger ?? silentLogger,
+      );
+    }
     const advanced = await context.advance("reconciled");
     if (!advanced.ok) return advanced;
   }

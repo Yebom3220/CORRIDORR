@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — rate samples from our own completed payments (#594)
+
+- `EngineDeps.rateHistory` records `amount_out / amount_in` of each completed payment as an
+  `own_payment` sample, once per run. `pnpm serve` sets it when `DATABASE_URL` is set.
+
 ### Added — list payments (#267)
 
 - `GET /payments?state=&corridorId=&limit=&cursor=` returns the caller's runs, newest first, with keyset
