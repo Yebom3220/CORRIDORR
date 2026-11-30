@@ -1,11 +1,11 @@
 // API keys with a stable identity behind them (#266).
 //
 // A run is owned by a tenant, never by the secret that created it: the owner
-// stored on the run is `tenant:<name>` for a named key and a SHA-256 digest of
+// stored on the run is `tenant:<name>` for a named key and an scrypt digest of
 // the key for the deprecated bare-key `Set`. So a database dump holds no
 // credential, and rotating a tenant's key keeps its runs readable.
 
-import { createHash } from "node:crypto";
+import { scryptSync } from "node:crypto";
 import { constantTimeEqual } from "@corridor/types";
 
 export interface ApiKey {
@@ -49,8 +49,24 @@ export interface OwnerRewrite {
 
 const NAME_RE = /^[A-Za-z0-9._-]+$/;
 
+// Fixed, because the digest must be the same on every instance and restart.
+const DIGEST_SALT = "corridor-in-a-box/api-key-owner/v1";
+const digests = new Map<string, string>();
+
+/**
+ * The stand-in for a key wherever one would otherwise be stored. scrypt, not a
+ * bare hash: an operator may have chosen a guessable key. It is slow on purpose,
+ * so results are cached, and it must only ever be called with a **configured**
+ * key: calling it with whatever a client presents would let anyone fill the
+ * cache and burn CPU.
+ */
 export function keyDigest(secret: string): string {
-  return `key-sha256:${createHash("sha256").update(secret).digest("hex")}`;
+  let digest = digests.get(secret);
+  if (digest === undefined) {
+    digest = `key-scrypt:${scryptSync(secret, DIGEST_SALT, 32).toString("hex")}`;
+    digests.set(secret, digest);
+  }
+  return digest;
 }
 
 function tenantOwner(tenant: string): string {

@@ -11,7 +11,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 - `ServiceOptions.apiKeys` accepts a `Map` of key id to `{ secret, tenant, notAfter? }`, and
   `CORRIDOR_API_KEYS` the form `tenant:keyId:secret[:notAfter]`. A bare `Set` still works.
-- A run's owner is the tenant (or, for a bare key, its SHA-256 digest), never the key itself.
+- A run's owner is the tenant (or, for a bare key, its scrypt digest), never the key itself.
   `pnpm serve` re-owns runs recorded by earlier versions; see `docs/operations.md` §3 before
   upgrading.
 - The rate limiter is handed a digest instead of the key.
