@@ -685,6 +685,11 @@ The engine drives recovery automatically per the manifest's `recovery.rollback`
 policy (`refund_sender` / `hold` / `manual`). `held` always needs a human;
 `refunded` needs a one-line verification.
 
+Find runs with `GET /payments?state=held` (optionally `&corridorId=…`): your
+tenant's runs, newest first, up to `limit` (default 50, at most 100) a page; pass
+`nextCursor` back as `cursor` for the next one. Runs recorded before the
+`created_at` column existed all carry the time of that migration.
+
 Inspect any run by key: `GET /payments/:idempotencyKey` (or read the
 `corridor_runs` row directly). `lastError` tells you why it stopped.
 

@@ -82,14 +82,61 @@ paths:
             text/plain:
               schema: { type: string }
   /payments:
+    get:
+      tags: [payments]
+      operationId: listPayments
+      summary: List payments
+      description: |
+        The caller's runs, newest first, a page at a time. Another tenant's runs never appear.
+        Follow `nextCursor` until it is absent; runs created meanwhile do not shift later pages.
+        An unknown or repeated parameter is refused rather than ignored.
+      parameters:
+        - name: state
+          in: query
+          schema: { $ref: "#/components/schemas/CorridorState" }
+        - name: corridorId
+          in: query
+          schema: { type: string, minLength: 1 }
+        - name: limit
+          in: query
+          description: Page size. Values above 100 are lowered to 100.
+          schema: { type: integer, minimum: 1, default: 50 }
+        - name: cursor
+          in: query
+          description: "`nextCursor` of the previous page. Opaque."
+          schema: { type: string }
+      responses:
+        "200":
+          description: A page of runs.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RunPage" }
+        "400":
+          description: A query parameter is invalid (`field` names it), including a bad cursor.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/InvalidListQuery" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "501":
+          description: The configured run store cannot list runs.
+          headers:
+            x-request-id: { $ref: "#/components/headers/RequestId" }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
     post:
       tags: [payments]
       operationId: createPayment
       summary: Run a payment
       description: |
         Runs the payment to a terminal state and returns the result. Idempotent on
-        `idempotencyKey`: the same key never settles twice. The run is owned by the caller's
-        bearer credential.
+        `idempotencyKey`: the same key never settles twice. The run is owned by the tenant of
+        the caller's bearer credential; another tenant reusing the key gets 409.
       requestBody:
         required: true
         content:
@@ -215,7 +262,7 @@ paths:
       operationId: getPayment
       summary: Read a payment
       description: |
-        Scoped to the caller: a run created by another credential answers 404, never 403, so the
+        Scoped to the caller: a run created by another tenant answers 404, never 403, so the
         existence of a key is not revealed. Only the error code is returned, not its message.
       parameters:
         - name: key
@@ -464,6 +511,25 @@ components:
         estimateGap:
           type: string
           description: Difference between guaranteed amount and actual anchor payout (RFC 0004 D4).
+    RunPage:
+      type: object
+      required: [runs]
+      additionalProperties: false
+      properties:
+        runs:
+          type: array
+          items: { $ref: "#/components/schemas/RunStatus" }
+        nextCursor:
+          type: string
+          description: Absent on the last page.
+    InvalidListQuery:
+      type: object
+      required: [error, field, reason]
+      additionalProperties: false
+      properties:
+        error: { const: invalid list query }
+        field: { type: string }
+        reason: { type: string }
     RunStatus:
       type: object
       required: [idempotencyKey, corridorId, state]

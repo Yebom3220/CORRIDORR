@@ -15,7 +15,17 @@ import {
 } from "node:http";
 import * as crypto from "node:crypto";
 import type { Corridor } from "@corridor/manifest";
-import { execute, type EngineDeps, type ExecuteOptions } from "@corridor/engine";
+import {
+  ALL_STATES,
+  decodeRunCursor,
+  execute,
+  MAX_RUN_PAGE,
+  type CorridorState,
+  type EngineDeps,
+  type ExecuteOptions,
+  type ListQuery,
+  type StoredRun,
+} from "@corridor/engine";
 import {
   ALL_PRICE_LABELS,
   planRoutes,
@@ -195,6 +205,8 @@ export interface RouteRequest {
   body?: unknown;
   rawBody?: string;
   headers?: Record<string, string>;
+  /** The URL's query parameters. `path` never carries them. */
+  query?: URLSearchParams;
   /** Resolved client IP from the transport (see `trustProxy`). Used for rate-limit keying. */
   clientIp?: string;
   /**
@@ -1093,42 +1105,72 @@ export function createService(options: ServiceOptions): Service {
       if (!run || (caller && !isOwnedBy(run.owner, caller))) {
         return { status: 404, body: { error: "not found" } };
       }
-      const corridor = options.corridors.get(run.corridorId);
-      const runRoute = run as typeof run & {
-        receivingDomain?: string;
-        routeProtocol?: string;
-        priceLabel?: "locked" | "indicative" | "estimated";
-      };
-      const receivingDomain = runRoute.receivingDomain ?? corridor?.dest.endpoints.home_domain;
-      const protocol = runRoute.routeProtocol ?? corridor?.dest.protocol;
-      const priceLabel =
-        runRoute.priceLabel ??
-        (run.quoteFirm === true
-          ? "locked"
-          : run.quoteFirm === false
-            ? "indicative"
-            : undefined);
+      return { status: 200, body: runStatus(run) };
+    }
 
+    // --- GET /payments ---
+    if (req.method === "GET" && path === "/payments") {
+      const store = options.deps.idempotency;
+      if (!store?.list) {
+        return {
+          status: 501,
+          body: {
+            error: "LISTING_UNSUPPORTED",
+            message: "this service's run store cannot list runs",
+          },
+        };
+      }
+      const parsed = parseListQuery(req.query ?? new URLSearchParams());
+      if (!parsed.ok) {
+        return {
+          status: 400,
+          body: {
+            error: "invalid list query",
+            field: parsed.error.field,
+            reason: parsed.error.reason,
+          },
+        };
+      }
+      // Scoped from the credential on every page, never from the query or the
+      // cursor. Without auth there are no tenants, so every run is listed.
+      const page = await store.list({
+        ...parsed.value,
+        ...(caller ? { owners: [caller.owner, ...caller.ownerAliases] } : {}),
+      });
       return {
         status: 200,
         body: {
-          idempotencyKey: run.idempotencyKey,
-          corridorId: run.corridorId,
-          state: run.state,
-          transactionId: run.transactionId,
-          stellarTxHash: run.stellarTxHash,
-          ...(receivingDomain && protocol ? { route: { receivingDomain, protocol } } : {}),
-          ...(priceLabel ? { price: { label: priceLabel } } : {}),
-          // Only the error CODE, never the stored message: lastError is
-          // `${code}: ${message}` and the message carries anchor URLs, upstream
-          // HTTP bodies and other internals the caller has no business seeing.
-          error: errorCode(run.lastError),
-          ...(run.estimateGap !== undefined ? { estimateGap: run.estimateGap } : {}),
+          runs: page.runs.map(runStatus),
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
         },
       };
     }
 
     return { status: 404, body: { error: "not found" } };
+  }
+
+  /** What a run looks like to its owner, from both read routes. */
+  function runStatus(run: StoredRun) {
+    const corridor = options.corridors.get(run.corridorId);
+    const receivingDomain = run.receivingDomain ?? corridor?.dest.endpoints.home_domain;
+    const protocol = run.routeProtocol ?? corridor?.dest.protocol;
+    const priceLabel =
+      run.priceLabel ??
+      (run.quoteFirm === true ? "locked" : run.quoteFirm === false ? "indicative" : undefined);
+    return {
+      idempotencyKey: run.idempotencyKey,
+      corridorId: run.corridorId,
+      state: run.state,
+      transactionId: run.transactionId,
+      stellarTxHash: run.stellarTxHash,
+      ...(receivingDomain && protocol ? { route: { receivingDomain, protocol } } : {}),
+      ...(priceLabel ? { price: { label: priceLabel } } : {}),
+      // Only the error CODE, never the stored message: lastError is
+      // `${code}: ${message}` and the message carries anchor URLs, upstream
+      // HTTP bodies and other internals the caller has no business seeing.
+      error: errorCode(run.lastError),
+      ...(run.estimateGap !== undefined ? { estimateGap: run.estimateGap } : {}),
+    };
   }
 
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -1188,6 +1230,7 @@ export function createService(options: ServiceOptions): Service {
           const out = await route({
             method: incoming.method ?? "GET",
             path: url.pathname,
+            query: url.searchParams,
             body,
             rawBody: raw,
             headers,
@@ -1245,6 +1288,44 @@ function flattenHeaders(raw: IncomingMessage["headers"]): Record<string, string>
     if (typeof v === "string") headers[k.toLowerCase()] = v;
   }
   return headers;
+}
+
+const LIST_PARAMS = ["state", "corridorId", "limit", "cursor"] as const;
+const DEFAULT_LIST_LIMIT = 50;
+
+/**
+ * Parse the query of `GET /payments`, strictly: a misspelt filter that was
+ * silently ignored would answer with runs the caller did not ask for. A `limit`
+ * above the cap is lowered to it rather than refused.
+ */
+function parseListQuery(params: URLSearchParams): Outcome<ListQuery, PaymentBodyError> {
+  const bad = (field: string, reason: string) => err<PaymentBodyError>({ field, reason });
+  for (const name of new Set(params.keys())) {
+    if (!(LIST_PARAMS as readonly string[]).includes(name)) {
+      return bad(name, "unknown parameter");
+    }
+    if (params.getAll(name).length > 1) return bad(name, "given more than once");
+  }
+  const state = params.get("state");
+  if (state !== null && !(ALL_STATES as readonly string[]).includes(state)) {
+    return bad("state", "not a run state");
+  }
+  const corridorId = params.get("corridorId");
+  if (corridorId === "") return bad("corridorId", "must not be empty");
+  const limit = params.get("limit");
+  if (limit !== null && !/^[1-9]\d*$/.test(limit)) {
+    return bad("limit", "must be a positive whole number");
+  }
+  const cursor = params.get("cursor");
+  if (cursor !== null && !decodeRunCursor(cursor)) {
+    return bad("cursor", "not a cursor this service issued");
+  }
+  return ok({
+    limit: Math.min(limit === null ? DEFAULT_LIST_LIMIT : Number(limit), MAX_RUN_PAGE),
+    ...(state !== null ? { state: state as CorridorState } : {}),
+    ...(corridorId !== null ? { corridorId } : {}),
+    ...(cursor !== null ? { cursor } : {}),
+  });
 }
 
 /** `lastError` is stored as "CODE: message". Surface only the code — the message
