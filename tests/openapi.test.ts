@@ -426,3 +426,42 @@ describe("openapi.yaml: route() responses match the spec", () => {
     check(draining, "/routes", "post");
   });
 });
+
+describe("openapi.yaml: GET /payments", () => {
+  const list = (s: ReturnType<typeof svc>, query = "") =>
+    s.route({ method: "GET", path: "/payments", query: new URLSearchParams(query) });
+
+  it("200 with a page and a cursor, then the last page without one", async () => {
+    const s = svc();
+    await post(s, intent("list-1"));
+    await post(s, intent("list-2"));
+    const first = await list(s, "limit=1");
+    expect(first.status).toBe(200);
+    check(first, "/payments", "get");
+    const { nextCursor } = first.body as { nextCursor: string };
+    const last = await list(s, `limit=1&cursor=${nextCursor}`);
+    check(last, "/payments", "get");
+    expect(last.body).not.toHaveProperty("nextCursor");
+  });
+
+  it("400 for a bad cursor and 501 for a store that cannot list", async () => {
+    const bad = await list(svc(), "cursor=nope");
+    expect(bad.status).toBe(400);
+    check(bad, "/payments", "get");
+    const store = new InMemoryIdempotencyStore();
+    Object.defineProperty(store, "list", { value: undefined });
+    const unlisted = createService({
+      corridors: new Map(),
+      deps: {
+        resolver: new StaticRouteResolver(() => createMockAdapter({}), {
+          trustManifestWithoutAttestation: true,
+        }),
+        submitter: createMockSubmitter(),
+        idempotency: store,
+      },
+    });
+    const res = await list(unlisted);
+    expect(res.status).toBe(501);
+    check(res, "/payments", "get");
+  });
+});

@@ -433,3 +433,71 @@ run("PostgresIdempotencyStore (live Postgres)", () => {
     expect((await s.get("migrated-pinned"))?.estimateGap).toBe("5");
   });
 });
+
+run("PostgresIdempotencyStore.list (live Postgres, #267)", () => {
+  let pool: { query: Queryable["query"]; end: () => Promise<void> };
+  const db = () => pool as unknown as Queryable;
+
+  beforeAll(async () => {
+    const { Pool } = await import("pg");
+    pool = new Pool({ connectionString: url }) as unknown as typeof pool;
+    await migrate(db());
+  });
+
+  afterAll(async () => {
+    await pool?.end();
+  });
+
+  beforeEach(async () => {
+    await pool.query("delete from corridor_runs");
+  });
+
+  async function seed(key: string, createdAt: string, owner = "tenant:acme") {
+    await new PostgresIdempotencyStore(db()).create({
+      idempotencyKey: key,
+      corridorId: "c",
+      state: "held",
+      version: 0,
+      owner,
+    });
+    await db().query(
+      "update corridor_runs set created_at = $1::timestamptz where idempotency_key = $2",
+      [createdAt, key],
+    );
+  }
+
+  it("pages newest first, keeping microseconds and breaking ties by key", async () => {
+    // Two runs a microsecond apart, and two at the very same instant.
+    await seed("older", "2026-01-01T00:00:00.000001Z");
+    await seed("newer", "2026-01-01T00:00:00.000002Z");
+    await seed("tie-a", "2026-01-02T00:00:00Z");
+    await seed("tie-b", "2026-01-02T00:00:00Z");
+    await seed("theirs", "2026-01-03T00:00:00Z", "tenant:rival");
+
+    const store = new PostgresIdempotencyStore(db());
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await store.list({
+        owners: ["tenant:acme"],
+        state: "held",
+        corridorId: "c",
+        limit: 1,
+        ...(cursor ? { cursor } : {}),
+      });
+      seen.push(...page.runs.map((r) => r.idempotencyKey));
+      cursor = page.nextCursor;
+    } while (cursor && seen.length < 10);
+
+    expect(seen).toEqual(["tie-a", "tie-b", "newer", "older"]);
+    expect((await store.list({ limit: 10 })).runs).toHaveLength(5);
+    await expect(store.list({ limit: 1, cursor: "nope" })).rejects.toThrow(RangeError);
+  });
+
+  it("adds created_at to a table made by an earlier version", async () => {
+    await pool.query("alter table corridor_runs drop column created_at");
+    await migrate(db());
+    await seed("after", "2026-01-01T00:00:00Z");
+    expect((await new PostgresIdempotencyStore(db()).list({ limit: 1 })).runs).toHaveLength(1);
+  });
+});

@@ -52,7 +52,7 @@ Sending businesses provide customer compliance details to destination anchors us
 
 Sending businesses integrate their existing accounting, ERP, or payment initiation platforms with `corridor-in-a-box`:
 
-- **HTTP Service API**: The `@corridor/service` package provides an authenticated, rate-limited HTTP server exposing `POST /payments`, `GET /payments/:id`, and `/readyz` health endpoints conforming to OpenAPI 3.1.
+- **HTTP Service API**: The `@corridor/service` package provides an authenticated, rate-limited HTTP server exposing `POST /payments`, `GET /payments`, `GET /payments/:id`, and `/readyz` health endpoints conforming to OpenAPI 3.1.
 - **CLI Workflow**: Operators can run dry-runs and automated verification using `corridor plan` and `corridor canary`.
 - **Database & Idempotency Store**: Payments are secured with durable Postgres idempotency keys (`idempotency_key`), preventing duplicate payouts during network interruptions or worker restarts.
 - **Key Management**: Signing secrets for on-chain settlement can be held by a KMS or vault (`AwsKmsSigner`, `GcpKmsSigner`, or `VaultTransitSigner`), so the private key stays inside that system. The local signer, which reads a secret from the environment, does hold the key in memory and is for testnet use. See [key management](key-management.md).

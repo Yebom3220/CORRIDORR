@@ -1647,3 +1647,137 @@ describe("service: named API keys and rotation (#266)", () => {
     }
   });
 });
+
+describe("service: GET /payments (#267)", () => {
+  const keys = () =>
+    new Map<string, ApiKey>([
+      ["a", { secret: "acme-key", tenant: "acme" }],
+      ["r", { secret: "rival-key", tenant: "rival" }],
+    ]);
+  const auth = (secret: string) => ({ authorization: `Bearer ${secret}` });
+  interface Page {
+    runs: { idempotencyKey: string; state: string; error?: string }[];
+    nextCursor?: string;
+  }
+
+  function setup() {
+    let clock = Date.parse("2026-01-01T00:00:00Z");
+    const store = new InMemoryIdempotencyStore(() => clock);
+    const s = svc({ deps: { ...deps(), idempotency: store }, apiKeys: keys() });
+    const seed = async (key: string, owner: string, extra: object = {}) => {
+      clock += 1000;
+      await store.create({
+        idempotencyKey: key,
+        corridorId: "test",
+        state: "completed",
+        version: 1,
+        owner,
+        ...extra,
+      });
+    };
+    const list = async (query = "", secret = "acme-key") => {
+      const res = await s.route({
+        method: "GET",
+        path: "/payments",
+        query: new URLSearchParams(query),
+        headers: auth(secret),
+      });
+      return { status: res.status, body: res.body as Page & { field?: string } };
+    };
+    const ids = (page: Page) => page.runs.map((r) => r.idempotencyKey);
+    return { s, store, seed, list, ids };
+  }
+
+  it("returns only the caller's runs, newest first", async () => {
+    const { seed, list, ids } = setup();
+    await seed("a1", "tenant:acme");
+    await seed("r1", "tenant:rival");
+    await seed("a2", "tenant:acme");
+    await seed("legacy", "acme-key");
+    expect(ids((await list()).body)).toEqual(["legacy", "a2", "a1"]);
+    expect(ids((await list("", "rival-key")).body)).toEqual(["r1"]);
+  });
+
+  it("pages without skipping or repeating while new runs arrive", async () => {
+    const { seed, list, ids } = setup();
+    for (const k of ["a1", "a2", "a3", "a4", "a5"]) await seed(k, "tenant:acme");
+    const first = (await list("limit=2")).body;
+    await seed("a6", "tenant:acme");
+    const second = (await list(`limit=2&cursor=${first.nextCursor}`)).body;
+    const third = (await list(`limit=2&cursor=${second.nextCursor}`)).body;
+    expect([...ids(first), ...ids(second), ...ids(third)]).toEqual([
+      "a5",
+      "a4",
+      "a3",
+      "a2",
+      "a1",
+    ]);
+    expect(third.nextCursor).toBeUndefined();
+  });
+
+  it("does not let one tenant's cursor reach another's runs", async () => {
+    const { seed, list, ids } = setup();
+    await seed("r1", "tenant:rival");
+    await seed("a1", "tenant:acme");
+    await seed("a2", "tenant:acme");
+    const { nextCursor } = (await list("limit=1")).body;
+    expect(ids((await list(`cursor=${nextCursor}`, "rival-key")).body)).toEqual(["r1"]);
+  });
+
+  it("filters by state and corridor, and shows only the error code", async () => {
+    const { seed, list, ids } = setup();
+    await seed("held", "tenant:acme", {
+      state: "held",
+      lastError: "ANCHOR_UNAVAILABLE: https://anchor.example/secret said no",
+    });
+    await seed("done", "tenant:acme");
+    const held = (await list("state=held&corridorId=test")).body;
+    expect(ids(held)).toEqual(["held"]);
+    expect(held.runs[0]!.error).toBe("ANCHOR_UNAVAILABLE");
+    expect(JSON.stringify(held)).not.toContain("anchor.example");
+    expect(JSON.stringify(held)).not.toContain("tenant:acme");
+    expect(ids((await list("corridorId=other")).body)).toEqual([]);
+  });
+
+  it("caps the page at 100", async () => {
+    const { seed, list } = setup();
+    for (let i = 0; i < 101; i++) await seed(`k${i}`, "tenant:acme");
+    const page = (await list("limit=5000")).body;
+    expect(page.runs).toHaveLength(100);
+    expect(page.nextCursor).toBeDefined();
+  });
+
+  it.each([
+    ["cursor=not-a-cursor", "cursor"],
+    [
+      `cursor=${Buffer.from('["2026-02-30T00:00:00.000Z","k"]').toString("base64url")}`,
+      "cursor",
+    ],
+    ["limit=0", "limit"],
+    ["limit=1.5", "limit"],
+    ["state=nope", "state"],
+    ["corridorId=", "corridorId"],
+    ["stat=held", "stat"],
+    ["state=held&state=failed", "state"],
+  ])("answers 400 to ?%s", async (query, field) => {
+    const { list } = setup();
+    const res = await list(query);
+    expect(res.status).toBe(400);
+    expect(res.body.field).toBe(field);
+  });
+
+  it("needs a key, and reads the query string over HTTP", async () => {
+    const { s, seed } = setup();
+    await seed("a1", "tenant:acme", { state: "held" });
+    expect((await s.route({ method: "GET", path: "/payments" })).status).toBe(401);
+    const server = s.server();
+    server.listen(0);
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const res = await fetch(`http://127.0.0.1:${port}/payments?state=failed`, {
+      headers: auth("acme-key"),
+    });
+    expect(await res.json()).toEqual({ runs: [] });
+    server.close();
+  });
+});

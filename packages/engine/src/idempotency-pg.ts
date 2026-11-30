@@ -14,6 +14,13 @@ import type {
   StoredRun,
 } from "./idempotency";
 import type { CorridorState } from "./state";
+import {
+  cursorOrThrow,
+  encodeRunCursor,
+  pageSize,
+  type ListQuery,
+  type RunPage,
+} from "./run-list";
 // A value import, and the DDL for the breaker table lives with the store that
 // uses it rather than being duplicated here. This file does not import
 // breaker-pg's types, so there is no module cycle at runtime.
@@ -62,6 +69,7 @@ create table if not exists corridor_runs (
   owner           text,
   settlement      text,
   estimate_gap    text,
+  created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
 `;
@@ -107,6 +115,10 @@ const ALTER_TABLE_SQL = [
   `alter table corridor_runs add column if not exists price_label text;`,
   // Estimate gap when a business guarantees estimated prices (#627).
   `alter table corridor_runs add column if not exists estimate_gap text;`,
+  // Listing newest first (#267). Rows from before this column all get the time of
+  // the migration, and so order by key among themselves.
+  `alter table corridor_runs add column if not exists created_at timestamptz not null default now();`,
+  `create index if not exists corridor_runs_owner_created_idx on corridor_runs (owner, created_at desc, idempotency_key);`,
 ];
 
 export async function migrate(db: Queryable): Promise<void> {
@@ -301,6 +313,50 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
       params,
     );
     return result.rows.map(toRun);
+  }
+
+  /** Keyset pagination over `(created_at desc, idempotency_key asc)`. */
+  async list(query: ListQuery): Promise<RunPage> {
+    const limit = pageSize(query.limit);
+    const params: unknown[] = [];
+    const where: string[] = [];
+    const bind = (value: unknown) => `$${params.push(value)}`;
+    if (query.owners) where.push(`owner = any(${bind([...query.owners])}::text[])`);
+    if (query.state) where.push(`state = ${bind(query.state)}`);
+    if (query.corridorId) where.push(`corridor_id = ${bind(query.corridorId)}`);
+    if (query.cursor !== undefined) {
+      const after = cursorOrThrow(query.cursor);
+      const at = `${bind(after.createdAt)}::timestamptz`;
+      where.push(
+        `(created_at < ${at} or (created_at = ${at} and idempotency_key > ${bind(after.key)}))`,
+      );
+    }
+    // One row more than asked for says whether there is another page. The cursor
+    // keeps the database's microseconds: a JS Date would drop them and skip rows.
+    const result = await this.db.query<Row & { cursor_at: string }>(
+      `select idempotency_key, corridor_id, state, version, transaction_id, source_transaction_id,
+              quote_id, quote_expires_at, quote_firm, settlement_amount,
+              stellar_tx_hash, settlement_kind, settlement_ref, deposit_address, memo, memo_type,
+              refund_id, last_error, owner, settlement, manifest_hash,
+              receiving_domain, route_protocol, price_label, estimate_gap,
+              to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as cursor_at
+         from corridor_runs ${where.length ? `where ${where.join(" and ")}` : ""}
+        order by created_at desc, idempotency_key asc limit ${bind(limit + 1)}`,
+      params,
+    );
+    const rows = result.rows.slice(0, limit);
+    const last = rows[rows.length - 1];
+    return {
+      runs: rows.map(toRun),
+      ...(result.rows.length > limit && last
+        ? {
+            nextCursor: encodeRunCursor({
+              createdAt: last.cursor_at,
+              key: last.idempotency_key,
+            }),
+          }
+        : {}),
+    };
   }
 
   /** Leaves `updated_at` alone: renaming an owner is not activity on the run. */

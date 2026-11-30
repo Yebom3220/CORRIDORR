@@ -9,6 +9,13 @@
 
 import type { Money, SettlementRef } from "@corridor/types";
 import type { CorridorState } from "./state";
+import {
+  cursorOrThrow,
+  encodeRunCursor,
+  pageSize,
+  type ListQuery,
+  type RunPage,
+} from "./run-list";
 
 export interface StoredRun {
   readonly idempotencyKey: string;
@@ -150,11 +157,26 @@ export interface IdempotencyStore {
    * before it existed still satisfies this port.
    */
   reassignOwner?(from: readonly string[], to: string): Promise<number>;
+  /**
+   * Runs newest first, a page at a time. Throws `RangeError` on a cursor that
+   * `decodeRunCursor` rejects, so validate a caller's cursor first. Optional:
+   * a store without it simply cannot be listed.
+   */
+  list?(query: ListQuery): Promise<RunPage>;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStore {
   private readonly map = new Map<string, StoredRun>();
   private readonly resolutions = new Map<string, OutOfBandResolution>();
+  private readonly createdAt = new Map<string, string>();
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  private stamp(key: string): void {
+    if (!this.createdAt.has(key)) {
+      this.createdAt.set(key, new Date(this.now()).toISOString());
+    }
+  }
 
   async get(key: string): Promise<StoredRun | undefined> {
     const r = this.map.get(key);
@@ -163,6 +185,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
 
   async put(run: StoredRun): Promise<void> {
     const existing = this.map.get(run.idempotencyKey);
+    this.stamp(run.idempotencyKey);
     this.map.set(run.idempotencyKey, {
       ...run,
       // Set once by create(), as in the Postgres store.
@@ -180,6 +203,7 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
   // an atomic test-and-set — the in-memory analogue of INSERT … ON CONFLICT.
   async create(run: StoredRun): Promise<boolean> {
     if (this.map.has(run.idempotencyKey)) return false;
+    this.stamp(run.idempotencyKey);
     this.map.set(run.idempotencyKey, { ...run });
     return true;
   }
@@ -198,6 +222,32 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
       .sort((a, b) => a.idempotencyKey.localeCompare(b.idempotencyKey))
       .slice(0, limit)
       .map((run) => ({ ...run }));
+  }
+
+  async list(query: ListQuery): Promise<RunPage> {
+    const after = query.cursor === undefined ? undefined : cursorOrThrow(query.cursor);
+    const limit = pageSize(query.limit);
+    const at = (run: StoredRun) => this.createdAt.get(run.idempotencyKey)!;
+    // Newest first; the key breaks ties.
+    const order = (aAt: string, aKey: string, bAt: string, bKey: string) =>
+      aAt !== bAt ? (aAt > bAt ? -1 : 1) : aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
+    const matches = [...this.map.values()]
+      .filter(
+        (run) =>
+          (!query.owners || (run.owner !== undefined && query.owners.includes(run.owner))) &&
+          (!query.state || run.state === query.state) &&
+          (!query.corridorId || run.corridorId === query.corridorId) &&
+          (!after || order(at(run), run.idempotencyKey, after.createdAt, after.key) > 0),
+      )
+      .sort((a, b) => order(at(a), a.idempotencyKey, at(b), b.idempotencyKey));
+    const runs = matches.slice(0, limit).map((run) => ({ ...run }));
+    const last = runs[runs.length - 1];
+    return {
+      runs,
+      ...(matches.length > limit && last
+        ? { nextCursor: encodeRunCursor({ createdAt: at(last), key: last.idempotencyKey }) }
+        : {}),
+    };
   }
 
   async reassignOwner(from: readonly string[], to: string): Promise<number> {

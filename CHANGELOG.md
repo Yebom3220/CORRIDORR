@@ -7,6 +7,13 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — list payments (#267)
+
+- `GET /payments?state=&corridorId=&limit=&cursor=` returns the caller's runs, newest first, with keyset
+  pagination. `limit` defaults to 50 and is capped at 100.
+- `IdempotencyStore.list` is a new optional method on both stores. `migrate()` adds a `created_at`
+  column and an index to `corridor_runs`.
+
 ### Changed — API keys can be rotated, and a run belongs to a tenant (#266)
 
 - `ServiceOptions.apiKeys` accepts a `Map` of key id to `{ secret, tenant, notAfter? }`, and
