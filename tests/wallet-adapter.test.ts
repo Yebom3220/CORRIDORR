@@ -1,9 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { Keypair } from "@stellar/stellar-sdk";
 import { parseCorridor, type Corridor } from "@corridor/manifest";
-import { fail, ok, type PaymentIntent, type SettlementRef } from "@corridor/types";
+import {
+  fail,
+  ok,
+  type Outcome,
+  type PaymentIntent,
+  type SettlementRef,
+} from "@corridor/types";
 import type { SettlementRequest, SettlementSubmitter } from "@corridor/engine";
-import { WalletAdapter } from "@corridor/stellar";
+import { WalletAdapter, type AccountFacts } from "@corridor/stellar";
 
 const ACCOUNT = Keypair.random().publicKey();
 const TX_HASH = "a".repeat(64);
@@ -41,6 +47,38 @@ function intentFor(overrides: Partial<PaymentIntent> = {}): PaymentIntent {
     wallet: { account: ACCOUNT },
     ...overrides,
   };
+}
+
+type Recipient = "ready" | "missing" | "no-trustline" | "other-issuer" | "frozen" | "down";
+
+/** Horizon's view of the recipient. `state` may be changed between calls. */
+function inspector(initial: Recipient = "ready") {
+  const it = {
+    state: initial,
+    asked: [] as string[],
+    async account(id: string): Promise<Outcome<AccountFacts | undefined>> {
+      it.asked.push(id);
+      if (it.state === "down") return fail("SETTLEMENT_FAILED", "horizon unreachable");
+      if (it.state === "missing") return ok(undefined);
+      const trustline = {
+        asset_type: "credit_alphanum4",
+        asset_code: "USDC",
+        asset_issuer: it.state === "other-issuer" ? Keypair.random().publicKey() : ISSUER,
+        balance: "0",
+        selling_liabilities: "0",
+        buying_liabilities: "0",
+        is_authorized: it.state !== "frozen",
+      };
+      return ok({
+        id,
+        subentry_count: 1,
+        num_sponsoring: 0,
+        num_sponsored: 0,
+        balances: it.state === "no-trustline" ? [] : [trustline],
+      });
+    },
+  };
+  return it;
 }
 
 function stubSubmitter(opts: { failSubmit?: boolean } = {}) {
@@ -83,7 +121,7 @@ function open(adapter: WalletAdapter, intent = intentFor(), corridor = corridorO
 describe("WalletAdapter (#647)", () => {
   it("declares adapter-led settlement and no anchor KYC", () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     expect(adapter.capabilities()).toMatchObject({
       protocol: "wallet",
       quotes: ["native"],
@@ -95,7 +133,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("quotes 1:1 in the corridor's declared asset", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const q = await adapter.requestQuote(intentFor(), corridorOf());
     expect(q.ok).toBe(true);
     if (q.ok) {
@@ -107,7 +145,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("opens an adapter-settled payment to the recipient's account", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const opened = await open(adapter);
     expect(opened.ok).toBe(true);
     if (opened.ok) {
@@ -119,7 +157,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("reports completion only once the submitter confirms the payment", async () => {
     const { submitter, calls, ref } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const intent = intentFor({
       wallet: { account: ACCOUNT, memo: "invoice-7", memoType: "text" },
     });
@@ -147,7 +185,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("is idempotent per transaction: a resumed run submits once", async () => {
     const { submitter, calls } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const opened = await open(adapter);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -161,7 +199,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("stays incomplete when the submitter fails, and moves no state", async () => {
     const { submitter } = stubSubmitter({ failSubmit: true });
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const opened = await open(adapter);
     if (!opened.ok) throw new Error(opened.error.message);
 
@@ -173,7 +211,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("refuses a payment with no recipient wallet, before contacting the submitter", async () => {
     const { submitter, calls } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const { wallet, ...withoutWallet } = intentFor();
     void wallet;
     const opened = await open(adapter, withoutWallet as PaymentIntent);
@@ -184,7 +222,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("refuses a malformed recipient account", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const opened = await open(adapter, intentFor({ wallet: { account: "not-an-account" } }));
     expect(opened.ok).toBe(false);
     if (!opened.ok) {
@@ -195,7 +233,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("refuses a memo that cannot be encoded on-chain", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const opened = await open(
       adapter,
       intentFor({ wallet: { account: ACCOUNT, memo: "x".repeat(29), memoType: "text" } }),
@@ -206,7 +244,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("refuses to refund a payment that went straight to the recipient", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const refund = await adapter.requestRefund(
       "wallet:wallet-payment-1",
       { asset: "USDC", amount: "10.00" },
@@ -218,7 +256,7 @@ describe("WalletAdapter (#647)", () => {
 
   it("fails closed on an unknown wallet transaction", async () => {
     const { submitter } = stubSubmitter();
-    const adapter = new WalletAdapter(corridorOf(), { submitter });
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: inspector() });
     const status = await adapter.getTransaction("wallet:never-opened");
     expect(status.ok).toBe(false);
     if (!status.ok) expect(status.error.code).toBe("RECONCILE_MISMATCH");
@@ -230,7 +268,9 @@ describe("WalletAdapter (#647)", () => {
       ...walletCorridor,
       dest: { ...walletCorridor.dest, asset: "EURC" },
     });
-    expect(() => new WalletAdapter(corridor, { submitter })).toThrow(/cannot convert/);
+    expect(() => new WalletAdapter(corridor, { submitter, inspector: inspector() })).toThrow(
+      /cannot convert/,
+    );
   });
 
   it("refuses a corridor whose dest.asset_issuer differs from the settlement issuer", () => {
@@ -239,7 +279,9 @@ describe("WalletAdapter (#647)", () => {
       ...walletCorridor,
       dest: { ...walletCorridor.dest, asset_issuer: Keypair.random().publicKey() },
     });
-    expect(() => new WalletAdapter(corridor, { submitter })).toThrow(/cannot convert/);
+    expect(() => new WalletAdapter(corridor, { submitter, inspector: inspector() })).toThrow(
+      /cannot convert/,
+    );
   });
 
   it("refuses a corridor whose dest protocol is not wallet", () => {
@@ -253,6 +295,68 @@ describe("WalletAdapter (#647)", () => {
         endpoints: { home_domain: "anchor.example", base_url: "https://anchor.example/sep31" },
       },
     });
-    expect(() => new WalletAdapter(corridor, { submitter })).toThrow(/cannot handle protocol/);
+    expect(() => new WalletAdapter(corridor, { submitter, inspector: inspector() })).toThrow(
+      /cannot handle protocol/,
+    );
+  });
+});
+
+describe("WalletAdapter: the recipient is checked before sending (#648)", () => {
+  const adapterFor = (recipient: ReturnType<typeof inspector>) => {
+    const { submitter, calls } = stubSubmitter();
+    const adapter = new WalletAdapter(corridorOf(), { submitter, inspector: recipient });
+    return { adapter, calls };
+  };
+
+  it.each([
+    ["missing", /not on-chain/],
+    ["no-trustline", /no USDC trustline/],
+    ["other-issuer", /no USDC trustline/],
+    ["frozen", /not authorized/],
+  ] as const)("refuses a %s recipient and sends nothing", async (state, reason) => {
+    const { adapter, calls } = adapterFor(inspector(state));
+    const opened = await open(adapter);
+    expect(opened.ok).toBe(false);
+    if (!opened.ok) {
+      expect(opened.error).toMatchObject({
+        code: "PRESETTLE_DESTINATION_UNSAFE",
+        retryable: false,
+      });
+      expect(opened.error.message).toMatch(reason);
+    }
+    expect((await adapter.confirmSettlement("wallet:wallet-payment-1")).ok).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("fails closed, retryably, when Horizon cannot be read", async () => {
+    const { adapter, calls } = adapterFor(inspector("down"));
+    const opened = await open(adapter);
+    expect(!opened.ok && opened.error).toMatchObject({
+      code: "SETTLEMENT_FAILED",
+      retryable: true,
+    });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("refuses at send time a trustline removed after the payment was opened", async () => {
+    const recipient = inspector();
+    const { adapter, calls } = adapterFor(recipient);
+    expect((await open(adapter)).ok).toBe(true);
+    recipient.state = "no-trustline";
+    const confirmed = await adapter.confirmSettlement("wallet:wallet-payment-1");
+    expect(!confirmed.ok && confirmed.error.code).toBe("PRESETTLE_DESTINATION_UNSAFE");
+    expect(calls).toHaveLength(0);
+    expect(recipient.asked).toEqual([ACCOUNT, ACCOUNT]);
+  });
+
+  it("refuses a payment back to our own account", async () => {
+    const { submitter } = stubSubmitter();
+    const adapter = new WalletAdapter(corridorOf(), {
+      submitter,
+      inspector: inspector(),
+      signerPublicKey: ACCOUNT,
+    });
+    const opened = await open(adapter);
+    expect(!opened.ok && opened.error.message).toContain("self-payment");
   });
 });

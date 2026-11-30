@@ -31,6 +31,8 @@ import {
   type WalletDestination,
 } from "@corridor/types";
 import type { SettlementRequest, SettlementSubmitter } from "@corridor/engine";
+import { destinationCheck } from "./destination-check";
+import type { AccountInspectorLike } from "./index";
 
 export interface WalletAdapterOptions {
   /**
@@ -39,6 +41,14 @@ export interface WalletAdapterOptions {
    * implementation and a stub is all a test needs.
    */
   readonly submitter: SettlementSubmitter;
+  /**
+   * Reads the recipient's account before anything is sent: normally an
+   * `AccountInspector` on the same Horizon the submitter uses. A payment to an
+   * account that does not exist, or has no trustline for the asset, is refused.
+   */
+  readonly inspector: AccountInspectorLike;
+  /** Our own account, so a payment back to ourselves is refused too. */
+  readonly signerPublicKey?: string;
   /** Injectable clock for the quote window; defaults to `Date.now`. */
   readonly now?: () => number;
 }
@@ -78,9 +88,14 @@ export class WalletAdapter implements AnchorAdapter {
   readonly name: string;
   private readonly corridor: Corridor;
   private readonly submitter: SettlementSubmitter;
+  private readonly inspector: AccountInspectorLike;
+  private readonly signerPublicKey: string;
   private readonly now: () => number;
   /** Payments opened but not yet submitted, keyed by transaction id. */
-  private readonly opened = new Map<string, SettlementRequest>();
+  private readonly opened = new Map<
+    string,
+    { request: SettlementRequest; recheck: () => Promise<Outcome<void>> }
+  >();
   /** Settlements the submitter confirmed, keyed by transaction id. */
   private readonly settled = new Map<string, SettlementRef>();
   /** Submissions in flight, so two concurrent confirms cannot both pay. */
@@ -118,6 +133,8 @@ export class WalletAdapter implements AnchorAdapter {
     this.name = corridor.dest.name;
     this.corridor = corridor;
     this.submitter = opts.submitter;
+    this.inspector = opts.inspector;
+    this.signerPublicKey = opts.signerPublicKey ?? "";
     this.now = opts.now ?? (() => Date.now());
   }
 
@@ -197,13 +214,47 @@ export class WalletAdapter implements AnchorAdapter {
       corridor,
       ...(quote.firm ? { validUntil: quote.expiresAt } : {}),
     };
-    this.opened.set(transactionId, request);
-
-    return ok<OpenTransaction>({
+    const transaction: OpenTransaction = {
       transactionId,
       instructions: { kind: "adapter_settled" },
       amountIn: request.amount,
+    };
+    // Here, so the run is refused before the engine reaches settlement.
+    const recipient = await this.checkRecipient(request, intent, quote, transaction);
+    if (!recipient.ok) return recipient;
+    this.opened.set(transactionId, {
+      request,
+      recheck: () => this.checkRecipient(request, intent, quote, transaction),
     });
+
+    return ok(transaction);
+  }
+
+  /** Whether the recipient can receive this asset right now. Fails closed. */
+  private async checkRecipient(
+    request: SettlementRequest,
+    intent: PaymentIntent,
+    quote: Quote,
+    opened: OpenTransaction,
+  ): Promise<Outcome<void>> {
+    const result = await destinationCheck(this.inspector, this.signerPublicKey).run({
+      intent,
+      corridor: request.corridor,
+      quote,
+      opened: {
+        ...opened,
+        instructions: { kind: "stellar_payment", to: request.to },
+      },
+      now: this.now(),
+      attempt: 1,
+    });
+    if (result.passed) return ok(undefined);
+    return fail(
+      result.code ?? "SETTLEMENT_FAILED",
+      `${this.name}: ${result.detail}`,
+      // Horizon being unreachable may pass; an account that cannot receive will not.
+      { retryable: result.code === "SETTLEMENT_FAILED" },
+    );
   }
 
   /**
@@ -229,8 +280,8 @@ export class WalletAdapter implements AnchorAdapter {
   }
 
   private async submitOnce(transactionId: string): Promise<Outcome<SettlementRef>> {
-    const request = this.opened.get(transactionId);
-    if (!request) {
+    const payment = this.opened.get(transactionId);
+    if (!payment) {
       return fail(
         "SETTLEMENT_FAILED",
         `${this.name}: no opened wallet payment for transaction ${transactionId} — ` +
@@ -239,6 +290,7 @@ export class WalletAdapter implements AnchorAdapter {
       );
     }
 
+    const { request, recheck } = payment;
     if (this.submitter.findExisting) {
       const existing = await this.submitter.findExisting(request);
       if (!existing.ok) return existing;
@@ -247,6 +299,12 @@ export class WalletAdapter implements AnchorAdapter {
         return ok(existing.value);
       }
     }
+
+    // Again, immediately before paying: the trustline may have gone since the
+    // payment was opened. After findExisting, so a payment already made is not
+    // reported as refused.
+    const recipient = await recheck();
+    if (!recipient.ok) return recipient;
 
     const submitted = await this.submitter.submit(request);
     if (!submitted.ok) return submitted;

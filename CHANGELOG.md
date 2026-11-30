@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — the wallet route checks the recipient before sending (#648)
+
+- `WalletAdapter` refuses a recipient account that does not exist or lacks an authorised
+  trustline. **Breaking:** `WalletAdapterOptions.inspector` is now required (pass an
+  `AccountInspector`).
+
 ### Added — mainnet rate collection (#702)
 
 - `config/sep38-anchors.json` lists the anchors to poll per network; `mint.zeam.money` is the
