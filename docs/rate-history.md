@@ -59,8 +59,15 @@ Per RFC 0004 §3, each source is recorded as its own series (never mixed):
   - Measures: the effective rate (`amount_out / amount_in`) of the
     business's own completed payments — the only data for anchors that
     publish no price. It is not the bridge asset's rate from the manifest.
-  - Fetched from: the business's own completed payments; to confirm — not
-    collected yet.
+  - Fetched from: the anchor's final transaction status, as the run is
+    marked `reconciled` (`packages/engine/src/own-payment-rate.ts`). It is
+    recorded when the engine is given `rateHistory`, which `pnpm serve` does
+    when `DATABASE_URL` is set. One sample per run, including after a crash
+    and resume. A payment gets none, with the reason logged, if the anchor
+    leaves out `amount_in` or `amount_out` or names an asset the lane does not
+    pay or deliver. A failed write is logged and never fails the payment, so
+    that run's sample is then missing.
+  - Licence: your own data.
 
 ## Collection
 
