@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — design note on public lane records (#643)
+
+- `docs/lane-records.md`: contract shape, proof of domain control, revocation and the privacy
+  trade-off. Nothing is built; the note recommends waiting.
+
 ### Changed — the nightly pays three amounts (#679)
 
 - `reference-corridor` runs 1.50, 5.00 and 9.99 USDC, each with its own job-summary block.
