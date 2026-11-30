@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — deployment script for the registry and attester (#696)
+
+- `pnpm deploy:registry` deploys both contracts and links them, building unsigned
+  transactions for a multisig admin. Rehearsed on testnet (`docs/deploy-rehearsal.md`).
+
 ### Added — design note on public lane records (#643)
 
 - `docs/lane-records.md`: contract shape, proof of domain control, revocation and the privacy

@@ -86,6 +86,20 @@ The `Registry` requires `attester: Address` in its constructor, while the `Attes
 
 ## 5. Rollout Plan
 
+The script does step 2 below for a multisig admin and never takes a key:
+
+```bash
+pnpm deploy:registry --network public --allow-mainnet --admin <MULTISIG_ADMIN>          # dry run
+pnpm deploy:registry --network public --allow-mainnet --admin <MULTISIG_ADMIN> --build  # unsigned XDR
+# collect signatures (stellar tx sign, once per signer), save to signed.xdr
+pnpm deploy:registry --network public --allow-mainnet --admin <MULTISIG_ADMIN> --send signed.xdr
+```
+
+Repeat `--build` and `--send` until it reports done; add `--enrol <ATTESTER_PUBKEY>`
+for the day-one attester. A dry run can only simulate a call once what it depends
+on is on the ledger, and says which it skipped. It was
+[rehearsed on testnet](deploy-rehearsal.md). The manual commands it replaces:
+
 ### 1. Build and Verify Bytecode
 
 ```bash
