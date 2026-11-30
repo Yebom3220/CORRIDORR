@@ -166,7 +166,9 @@ recipient gets the corridor's asset in their own wallet and cashes out through
 an anchor of their choice. The engine never drives SEP-24 for this ([RFC
 0003](rfcs/0003-sep24-interactive-handoff.md)). On main, the `protocol: wallet`
 manifest shape ([#646]) and `WalletAdapter` in `@corridor/stellar` ([#647])
-exist. Checking the recipient's trustline before sending is planned ([#648]).
+exist. Before opening a payment, and again just before sending it, the adapter
+reads the recipient's account and refuses one that does not exist or has no
+authorised trustline for the asset ([#648]).
 
 ## How to plug in a custom planner
 
