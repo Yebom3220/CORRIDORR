@@ -7,6 +7,11 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Changed — MoneyGram Access probe (#223)
+
+- Re-probed 2026-11-30: SEP-24 only (no SEP-31 or SEP-6 server), SEP-10 challenge HTTP 400.
+  No manifest; recorded in `contracts/anchors.json`.
+
 ### Added — deployment script for the registry and attester (#696)
 
 - `pnpm deploy:registry` deploys both contracts and links them, building unsigned
