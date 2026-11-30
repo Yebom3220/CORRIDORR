@@ -725,3 +725,64 @@ describe("PostgresIdempotencyStore", () => {
     expect(gotPg?.priceLabel).toBe("locked");
   });
 });
+
+describe("InMemoryIdempotencyStore.list and reassignOwner", () => {
+  const row = (idempotencyKey: string, extra: Partial<StoredRun> = {}): StoredRun => ({
+    idempotencyKey,
+    corridorId: "c",
+    state: "held",
+    version: 0,
+    ...extra,
+  });
+
+  it("orders by creation, then key, across pages and writes", async () => {
+    let clock = 1_000;
+    const store = new InMemoryIdempotencyStore(() => clock);
+    await store.create(row("old"));
+    clock = 2_000;
+    for (const key of ["c", "a", "b"]) await store.create(row(key));
+    // A later write must not move a run up the list.
+    clock = 3_000;
+    await store.put(row("old", { version: 1 }));
+    // A run first seen by put() is stamped then.
+    await store.put(row("new"));
+
+    const all = await store.list({ limit: Number.NaN });
+    expect(all.runs.map((r) => r.idempotencyKey)).toEqual(["new", "a", "b", "c", "old"]);
+    expect(all.nextCursor).toBeUndefined();
+
+    const first = await store.list({ limit: 0 });
+    expect(first.runs).toHaveLength(1);
+    const rest = await store.list({ limit: 10, cursor: first.nextCursor! });
+    expect(rest.runs.map((r) => r.idempotencyKey)).toEqual(["a", "b", "c", "old"]);
+  });
+
+  it("filters, and never matches an ownerless run when owners are given", async () => {
+    const store = new InMemoryIdempotencyStore();
+    await store.create(row("mine", { owner: "t" }));
+    await store.create(row("nobody"));
+    await store.create(row("done", { owner: "t", state: "completed" }));
+    await store.create(row("elsewhere", { owner: "t", corridorId: "d" }));
+
+    const page = await store.list({
+      owners: ["t"],
+      state: "held",
+      corridorId: "c",
+      limit: 10,
+    });
+    expect(page.runs.map((r) => r.idempotencyKey)).toEqual(["mine"]);
+  });
+
+  it("re-owns only the named owners, once", async () => {
+    const store = new InMemoryIdempotencyStore();
+    await store.create(row("raw", { owner: "secret" }));
+    await store.create(row("other", { owner: "someone" }));
+    await store.create(row("done", { owner: "tenant:t" }));
+    await store.create(row("none"));
+
+    expect(await store.reassignOwner(["secret", "tenant:t"], "tenant:t")).toBe(1);
+    expect(await store.reassignOwner(["secret"], "tenant:t")).toBe(0);
+    expect((await store.get("raw"))?.owner).toBe("tenant:t");
+    expect((await store.get("other"))?.owner).toBe("someone");
+  });
+});
