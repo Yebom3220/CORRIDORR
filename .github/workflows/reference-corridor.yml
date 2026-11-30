@@ -146,12 +146,36 @@ jobs:
           scripts/reference-anchor.sh payout-watch > anchor-logs/payout-watch.log 2>&1 &
           watcher=$!
           trap 'kill "$watcher" 2>/dev/null || true' EXIT
-          # Keep the output for the history record below, and keep the runner's
-          # own exit status: a pipe into tee must not turn a failure into a pass.
-          set +e
-          pnpm verify:corridor 2>&1 | tee corridor-run.log
-          status=${PIPESTATUS[0]}
-          set -e
+          # Three amounts (#679): rounding and fee bugs show up at the ends. The
+          # anchor takes at most 10 USDC and charges a fixed 1.00 fee, so the
+          # smallest sits just above the fee and the largest just under the cap.
+          # Each run adds its own block to the job summary, and a failure does
+          # not stop the others.
+          status=0
+          passed=()
+          failed=()
+          for run in small:1.50 typical:5.00 near-maximum:9.99; do
+            name=${run%%:*}
+            amount=${run#*:}
+            log="corridor-run-$name.log"
+            # Keep the output for the history record below, and keep the runner's
+            # own exit status: a pipe into tee must not turn a failure into a pass.
+            set +e
+            AMOUNT="$amount" SCENARIO="Reference corridor: $name amount ($amount USDC)" \
+              pnpm verify:corridor 2>&1 | tee "$log"
+            code=${PIPESTATUS[0]}
+            set -e
+            if [ "$code" -eq 0 ]; then
+              passed+=("$log")
+            else
+              failed+=("$log")
+              status=$code
+              echo "::error::the $name amount ($amount USDC) did not complete (exit $code)"
+            fi
+          done
+          # One record per night. Failed runs go first, so the trail it keeps is
+          # a failing one whenever there is one; every transaction is listed.
+          cat ${failed[@]+"${failed[@]}"} ${passed[@]+"${passed[@]}"} > corridor-run.log
           echo "CORRIDOR_EXIT=$status" >> "$GITHUB_ENV"
           exit "$status"
         env:
@@ -339,12 +363,31 @@ jobs:
       - name: Health gate
         run: scripts/reference-anchor.sh doctor
 
+      # The reference server sets a quote's expiry itself (tomorrow noon UTC) and
+      # ignores `expire_after`, so the anchor-side fault shortens it: a database
+      # trigger on its quote table, armed before the quote is requested.
+      #
       # Passes only when the expired quote is refused, the run ends `failed`,
       # the submitter is never called and the signer's balance is unchanged.
       # The script also writes quote id, expiry, refusal and balances to
       # $GITHUB_STEP_SUMMARY.
       - name: Expire a firm quote, then try to pay
-        run: pnpm verify:quote-expiry
+        run: |
+          set -euo pipefail
+          mkdir -p anchor-logs
+          log=anchor-logs/quote-expiry-fault.log
+          scripts/reference-anchor.sh faults "quote-expiry=$QUOTE_EXPIRE_SECONDS" > "$log" 2>&1 &
+          fault=$!
+          trap 'kill "$fault" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            grep -q 'quotes issued from now' "$log" && break
+            sleep 1
+          done
+          # The line is printed just before the trigger is created.
+          sleep 5
+          pnpm verify:quote-expiry
+          # Fails if the fault never saw a short quote.
+          wait "$fault" || { cat "$log"; exit 1; }
         env:
           CORRIDOR_SIGNER_SECRET: ${{ env.SIGNER_SECRET }}
           QUOTE_EXPIRE_SECONDS: "10"
