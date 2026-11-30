@@ -143,6 +143,13 @@ export interface IdempotencyStore {
   listByState(state: CorridorState, options?: ListRunsOptions): Promise<StoredRun[]>;
   getResolution(key: string): Promise<OutOfBandResolution | undefined>;
   recordResolution(resolution: OutOfBandResolution): Promise<boolean>;
+  /**
+   * Move every run owned by one of `from` to `to`, returning how many moved. An
+   * operator's migration (e.g. from API-key secrets to tenant ids), never part
+   * of a payment: `put()` cannot change an owner. Optional, so a store written
+   * before it existed still satisfies this port.
+   */
+  reassignOwner?(from: readonly string[], to: string): Promise<number>;
 }
 
 export class InMemoryIdempotencyStore implements IdempotencyStore {
@@ -158,6 +165,8 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
     const existing = this.map.get(run.idempotencyKey);
     this.map.set(run.idempotencyKey, {
       ...run,
+      // Set once by create(), as in the Postgres store.
+      owner: existing ? existing.owner : run.owner,
       // Once a source deposit reference is written, an older or incomplete
       // run snapshot must never erase it and permit a second deposit on resume.
       sourceTransactionId: existing?.sourceTransactionId ?? run.sourceTransactionId,
@@ -189,6 +198,16 @@ export class InMemoryIdempotencyStore implements IdempotencyStore {
       .sort((a, b) => a.idempotencyKey.localeCompare(b.idempotencyKey))
       .slice(0, limit)
       .map((run) => ({ ...run }));
+  }
+
+  async reassignOwner(from: readonly string[], to: string): Promise<number> {
+    let moved = 0;
+    for (const [key, run] of this.map) {
+      if (run.owner === undefined || run.owner === to || !from.includes(run.owner)) continue;
+      this.map.set(key, { ...run, owner: to });
+      moved++;
+    }
+    return moved;
   }
 
   async getResolution(key: string): Promise<OutOfBandResolution | undefined> {

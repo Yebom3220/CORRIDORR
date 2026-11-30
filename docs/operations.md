@@ -887,6 +887,33 @@ The distribution account's seed is the highest-value secret; see
    auth still succeeds with the new account.
 5. Revoke the old key once no run references it.
 
+### Rotating an API key
+
+A run belongs to a **tenant**, not to the key that created it. Name every key in
+`CORRIDOR_API_KEYS` as `tenant:keyId:secret`, with an optional `:notAfter` (Unix
+seconds) after which it answers `401`.
+
+1. Add the new key beside the old one, same tenant, and restart:
+   `acme:2026a:OLD,acme:2027a:NEW`. Both now work and see the same runs.
+2. Move the client to the new key. The key id is logged on every request
+   (`corridor.service.auth`), so you can see when the old one goes quiet.
+3. Remove the old entry (or set its `:notAfter`) and restart. It now answers `401`
+   and the tenant keeps its runs.
+
+The database never holds a key: the owner column is `tenant:<name>`. Never reuse a
+tenant name for a different customer, who would see the earlier runs.
+
+**Upgrading from bare keys.** Earlier versions stored the key itself as the owner.
+Keep the current key configured, as `acme:current:<that key>`, on the first start
+after upgrading: `pnpm serve` moves those runs to the tenant and so removes the key
+from `corridor_runs`. A run whose key was removed before that start stays
+unreadable until the key is configured again. Rotate the old key afterwards: copies
+of it remain in earlier database backups. Replicas still on the old version cannot
+read a run once it is moved, so upgrade them together.
+
+If you embed `createService` yourself, call `store.reassignOwner(from, to)` for each
+entry of `ownerRewrites(apiKeys)` at start-up.
+
 ### The route-option secret and `ROUTE_OPTION_INVALID`
 
 A client can send the route the sender chose as a signed `routeOption` on

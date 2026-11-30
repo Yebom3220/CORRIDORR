@@ -25,7 +25,6 @@ import {
   type RouteRequest as PlanRouteRequest,
 } from "@corridor/router";
 import {
-  constantTimeEqual,
   err,
   isSettleableAmount,
   ok,
@@ -43,8 +42,18 @@ import {
   type ChosenRouteOptionQuote,
   type RouteOptionRejection,
 } from "./route-option";
+import {
+  assertApiKeys,
+  isOwnedBy,
+  keyDigest,
+  matchApiKey,
+  type ApiKeyMatch,
+  type ApiKeys,
+} from "./api-keys";
 
 export { signRouteOption, verifyRouteOption };
+export { keyDigest, ownerRewrites, parseApiKeys } from "./api-keys";
+export type { ApiKey, ApiKeys, OwnerRewrite } from "./api-keys";
 export { planRoutes };
 export type {
   DroppedRoute,
@@ -96,8 +105,13 @@ export interface ServiceOptions {
   corridors: Map<string, Corridor>;
   /** Engine dependencies (resolver, submitter, store, …). */
   deps: EngineDeps;
-  /** If set, requests must carry `Authorization: Bearer <key>` with a known key. */
-  apiKeys?: Set<string>;
+  /**
+   * If set, requests must carry `Authorization: Bearer <key>` with a known,
+   * unexpired key. Give a `Map` of key id to `{secret, tenant, notAfter?}` so
+   * keys can be rotated; a bare `Set` of secrets still works but is deprecated.
+   * The map is read on every request, so deleting an entry revokes it at once.
+   */
+  apiKeys?: ApiKeys;
   /** If set, requests are rate-limited per client (API key, else resolved client IP)
    *  using the default in-process TokenBucket. Ignored when `rateLimiter` is given. */
   rateLimit?: RateLimitOptions;
@@ -716,6 +730,7 @@ export function createService(options: ServiceOptions): Service {
     options.rateLimiter ??
     (options.rateLimit ? new TokenBucket(options.rateLimit, now) : undefined);
   const cbVerifier = new CallbackVerifier();
+  if (options.apiKeys) assertApiKeys(options.apiKeys);
   const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
 
   // --- draining state --------------------------------------------------
@@ -751,7 +766,10 @@ export function createService(options: ServiceOptions): Service {
   // under `trustProxy`.
   const clientKey = (req: RouteRequest): string => {
     const key = bearer(req.headers);
-    if (key && matchesKey(options.apiKeys, key)) return `key:${key}`;
+    // The digest, not the key: a shared limiter (Redis) stores this string.
+    if (key && options.apiKeys && matchApiKey(options.apiKeys, key, now()).ok) {
+      return `key:${keyDigest(key)}`;
+    }
     return `ip:${req.clientIp ?? "anon"}`;
   };
 
@@ -824,11 +842,26 @@ export function createService(options: ServiceOptions): Service {
     }
 
     // --- auth ---
-    const presentedKey = bearer(headers);
+    // `caller` is undefined only when auth is disabled.
+    let caller: Extract<ApiKeyMatch, { ok: true }> | undefined;
     if (options.apiKeys) {
-      if (!matchesKey(options.apiKeys, presentedKey)) {
+      const match = matchApiKey(options.apiKeys, bearer(headers), now());
+      if (!match.ok) {
+        options.deps.logger?.log("warn", "corridor.service.auth_failed", {
+          reason: match.reason,
+          ...(match.keyId ? { keyId: match.keyId } : {}),
+          requestId: ctx.requestId,
+        });
         return { status: 401, body: { error: "unauthorized" } };
       }
+      if (match.keyId) {
+        options.deps.logger?.log("info", "corridor.service.auth", {
+          keyId: match.keyId,
+          tenant: match.tenant,
+          requestId: ctx.requestId,
+        });
+      }
+      caller = match;
     }
 
     // --- POST /payments ---
@@ -929,7 +962,7 @@ export function createService(options: ServiceOptions): Service {
       // The request id travels with it: every log line and audit entry the run
       // produces is stamped with the same id this response echoes.
       const p = execute(paymentIntent, corridor, options.deps, {
-        owner: presentedKey,
+        ...(caller ? { owner: caller.owner, ownerAliases: caller.ownerAliases } : {}),
         requestId: ctx.requestId,
         ...(ctx.traceparent ? { traceparent: ctx.traceparent } : {}),
         ...(pinnedQuote ? { quote: pinnedQuote } : {}),
@@ -1057,7 +1090,7 @@ export function createService(options: ServiceOptions): Service {
       const run = store ? await store.get(key) : undefined;
       // 404 rather than 403 on an ownership mismatch: a 403 would confirm the
       // key exists, which is itself the enumeration oracle we are closing.
-      if (!run || (options.apiKeys && !ownerMatches(run.owner, presentedKey))) {
+      if (!run || (caller && !isOwnedBy(run.owner, caller))) {
         return { status: 404, body: { error: "not found" } };
       }
       const corridor = options.corridors.get(run.corridorId);
@@ -1212,25 +1245,6 @@ function flattenHeaders(raw: IncomingMessage["headers"]): Record<string, string>
     if (typeof v === "string") headers[k.toLowerCase()] = v;
   }
   return headers;
-}
-
-/** `Set.has()` short-circuits on hash-bucket lookup, which leaks timing
- *  about the presented key. Iterate and compare every candidate in constant
- *  time instead — the set of configured API keys is small (operator-sized,
- *  not user-sized), so this stays cheap. */
-function matchesKey(keys: Set<string> | undefined, presented: string | undefined): boolean {
-  if (!keys || !presented) return false;
-  let matched = false;
-  for (const key of keys) {
-    if (constantTimeEqual(key, presented)) matched = true;
-  }
-  return matched;
-}
-
-/** Same constant-time treatment for the ownership check on GET /payments/:key. */
-function ownerMatches(owner: string | undefined, presented: string | undefined): boolean {
-  if (owner === undefined || presented === undefined) return false;
-  return constantTimeEqual(owner, presented);
 }
 
 /** `lastError` is stored as "CODE: message". Surface only the code — the message

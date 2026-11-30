@@ -22,7 +22,11 @@ import {
 import {
   createService,
   gracefulShutdown,
+  keyDigest,
+  ownerRewrites,
+  parseApiKeys,
   type RoutePlan,
+  type ApiKey,
   type RoutePlanningOptions,
   type ServiceOptions,
 } from "@corridor/service";
@@ -1475,4 +1479,171 @@ describe("service: POST /routes (RFC 0004 route planning, #617)", () => {
     },
     { input: BODY, unattestedDomains: ["u.example"] },
   );
+});
+
+describe("service: named API keys and rotation (#266)", () => {
+  const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
+  const acmeOld = { secret: "old-secret", tenant: "acme" };
+  const acmeNew = { secret: "new-secret", tenant: "acme" };
+  const rival = { secret: "rival-secret", tenant: "rival" };
+
+  function setup(over: Partial<ServiceOptions> = {}) {
+    const store = new InMemoryIdempotencyStore();
+    const keys = new Map<string, ApiKey>([
+      ["old", acmeOld],
+      ["new", acmeNew],
+      ["rival", rival],
+    ]);
+    const lines: { event: string; fields: unknown }[] = [];
+    const logger: Logger = {
+      log: (_level, event, fields) => void lines.push({ event, fields }),
+    };
+    const s = svc({ deps: { ...deps(), idempotency: store, logger }, apiKeys: keys, ...over });
+    const pay = (secret: string, key = "run-1") =>
+      s.route({
+        method: "POST",
+        path: "/payments",
+        body: intentBody(key),
+        headers: bearer(secret),
+      });
+    const read = (secret: string, key = "run-1") =>
+      s.route({ method: "GET", path: `/payments/${key}`, headers: bearer(secret) });
+    return { s, store, keys, lines, pay, read };
+  }
+
+  it("lets two keys of one tenant see the same runs, and no one else", async () => {
+    const { store, pay, read } = setup();
+    expect((await pay("old-secret")).status).toBe(200);
+    expect((await read("new-secret")).status).toBe(200);
+    expect((await pay("new-secret")).status).toBe(200);
+    expect((await read("rival-secret")).status).toBe(404);
+    expect((await store.get("run-1"))!.owner).toBe("tenant:acme");
+  });
+
+  it("never replays or resumes another tenant's run on POST", async () => {
+    const { pay } = setup();
+    await pay("old-secret");
+    const r = await pay("rival-secret");
+    expect(r.status).toBe(409);
+    expect(r.body).toMatchObject({ error: "IDEMPOTENCY_CONFLICT" });
+    expect(JSON.stringify(r.body)).not.toContain("completed");
+  });
+
+  it("answers 401 to an expired key and keeps its runs for the new one", async () => {
+    let clock = 1_000;
+    const keys = new Map<string, ApiKey>([
+      ["old", { ...acmeOld, notAfter: 2_000 }],
+      ["new", acmeNew],
+    ]);
+    const { pay, read } = setup({ apiKeys: keys, now: () => clock });
+    expect((await pay("old-secret")).status).toBe(200);
+    clock = 2_001;
+    expect((await read("old-secret")).status).toBe(401);
+    expect((await read("new-secret")).status).toBe(200);
+  });
+
+  it("answers 401 as soon as a key is revoked, without losing the tenant's runs", async () => {
+    const { keys, pay, read } = setup();
+    await pay("old-secret");
+    keys.delete("old");
+    expect((await read("old-secret")).status).toBe(401);
+    expect((await read("new-secret")).status).toBe(200);
+  });
+
+  it("logs the key id on success and failure, never a secret", async () => {
+    const { lines, read } = setup({
+      apiKeys: new Map([["old", { ...acmeOld, notAfter: 1 }]]),
+    });
+    await read("old-secret");
+    await read("wrong-secret");
+    const ok = setup();
+    await ok.read("new-secret");
+    expect(lines).toMatchObject([
+      { event: "corridor.service.auth_failed", fields: { reason: "expired", keyId: "old" } },
+      { event: "corridor.service.auth_failed", fields: { reason: "unknown" } },
+    ]);
+    expect(ok.lines[0]).toMatchObject({
+      event: "corridor.service.auth",
+      fields: { keyId: "new", tenant: "acme" },
+    });
+    expect(JSON.stringify([lines, ok.lines])).not.toMatch(/-secret/);
+  });
+
+  it("reads a run recorded under the raw key by an earlier version, and re-owns it", async () => {
+    const { store, keys, pay, read } = setup();
+    await store.create({
+      idempotencyKey: "legacy",
+      corridorId: "test",
+      state: "completed",
+      version: 1,
+      owner: "old-secret",
+    });
+    expect((await read("new-secret", "legacy")).status).toBe(200);
+    expect((await pay("new-secret", "legacy")).status).toBe(200);
+    expect((await read("rival-secret", "legacy")).status).toBe(404);
+
+    for (const { from, to } of ownerRewrites(keys)) await store.reassignOwner(from, to);
+    expect((await store.get("legacy"))!.owner).toBe("tenant:acme");
+    keys.delete("old");
+    expect((await read("new-secret", "legacy")).status).toBe(200);
+  });
+
+  it("keeps the deprecated Set form working without storing the key", async () => {
+    const { store, pay, read } = setup({ apiKeys: new Set(["k1", "k2"]) });
+    expect((await pay("k1")).status).toBe(200);
+    expect((await read("k1")).status).toBe(200);
+    expect((await read("k2")).status).toBe(404);
+    expect((await store.get("run-1"))!.owner).toBe(keyDigest("k1"));
+  });
+
+  it("hands the rate limiter a digest, not the key", async () => {
+    const taken: string[] = [];
+    const { read } = setup({
+      rateLimiter: {
+        async take(key: string) {
+          taken.push(key);
+          return true;
+        },
+      },
+    });
+    await read("new-secret");
+    expect(taken).toEqual([`key:${keyDigest("new-secret")}`]);
+  });
+
+  it("refuses to start when two keys share a secret", () => {
+    expect(() =>
+      setup({
+        apiKeys: new Map([
+          ["a", acmeOld],
+          ["b", { secret: "old-secret", tenant: "rival" }],
+        ]),
+      }),
+    ).toThrow(/same secret/);
+  });
+
+  it("parses CORRIDOR_API_KEYS in both forms", () => {
+    expect(parseApiKeys("")).toBeUndefined();
+    expect(parseApiKeys("k1, k2")).toEqual(new Set(["k1", "k2"]));
+    expect(parseApiKeys("acme:id1:s1,acme:id2:s2:1900000000")).toEqual(
+      new Map([
+        ["id1", { secret: "s1", tenant: "acme" }],
+        ["id2", { secret: "s2", tenant: "acme", notAfter: 1_900_000_000_000 }],
+      ]),
+    );
+  });
+
+  it.each([
+    ["a mix of forms", "bare,acme:id1:hunter2"],
+    ["too few parts", "acme:hunter2"],
+    ["a bad expiry", "acme:id1:hunter2:tomorrow"],
+    ["a repeated key id", "acme:id1:hunter2,rival:id1:other"],
+    ["a shared secret", "acme:id1:hunter2,rival:id2:hunter2"],
+  ])("rejects %s without echoing a secret", (_name, raw) => {
+    expect(() => parseApiKeys(raw)).toThrow(Error);
+    try {
+      parseApiKeys(raw);
+    } catch (error) {
+      expect((error as Error).message).not.toContain("hunter2");
+    }
+  });
 });

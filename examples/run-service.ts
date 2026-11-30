@@ -15,7 +15,8 @@
 //   HORIZON_URL=https://horizon-testnet.stellar.org
 //   PORT=8080
 //   DATABASE_URL=postgres://...        # optional; falls back to in-memory
-//   CORRIDOR_API_KEYS=key1,key2        # optional; empty = no auth (dev only)
+//   CORRIDOR_API_KEYS=tenant:id:secret # optional; empty = no auth (dev only).
+//                                      # Comma-separated; add :<unix seconds> to expire a key
 //   CORRIDOR_RATELIMIT_CAPACITY=20     # optional; omit to disable rate limiting
 //   CORRIDOR_RATELIMIT_REFILL_PER_SEC=5
 //   CORRIDORS_DIR=corridors            # optional
@@ -66,7 +67,13 @@ import {
   type EngineDeps,
   type IdempotencyStore,
 } from "@corridor/engine";
-import { createService, gracefulShutdown, storeCheck } from "@corridor/service";
+import {
+  createService,
+  gracefulShutdown,
+  ownerRewrites,
+  parseApiKeys,
+  storeCheck,
+} from "@corridor/service";
 import type { AnchorAdapter } from "@corridor/adapter-kit";
 
 function env(name: string, fallback?: string): string {
@@ -249,10 +256,22 @@ async function main(): Promise<void> {
     gate: defaultSep31Gate({ horizon: horizonUrl }),
   };
 
-  const apiKeys = (process.env.CORRIDOR_API_KEYS ?? "")
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
+  const apiKeys = parseApiKeys(process.env.CORRIDOR_API_KEYS ?? "");
+  if (apiKeys instanceof Set) {
+    console.warn(
+      "! CORRIDOR_API_KEYS holds bare keys, which cannot be rotated: use tenant:keyId:secret",
+    );
+  }
+  // Runs recorded by an earlier version are owned by the key itself. Move them to
+  // the tenant while that key is still configured, which also removes it from the
+  // database.
+  if (apiKeys && store.reassignOwner) {
+    let moved = 0;
+    for (const { from, to } of ownerRewrites(apiKeys)) {
+      moved += await store.reassignOwner(from, to);
+    }
+    if (moved > 0) console.log(`✓ re-owned ${moved} runs recorded under earlier key forms`);
+  }
   const rateLimitCapacity = process.env.CORRIDOR_RATELIMIT_CAPACITY;
   // HMAC key for signed routeOption payloads on POST /payments. Unset, a submitted
   // routeOption is refused with ROUTE_OPTION_INVALID (reason UNCONFIGURED).
@@ -261,7 +280,7 @@ async function main(): Promise<void> {
   const service = createService({
     corridors,
     deps,
-    apiKeys: apiKeys.length > 0 ? new Set(apiKeys) : undefined,
+    apiKeys,
     rateLimit: rateLimitCapacity
       ? {
           capacity: Number(rateLimitCapacity),
@@ -284,7 +303,7 @@ async function main(): Promise<void> {
     console.log(`  signer:    ${signer.publicKey}`);
     console.log(`  horizon:   ${horizonUrl}`);
     console.log(`  resolver:  ${resolverLabel}`);
-    console.log(`  auth:      ${apiKeys.length > 0 ? "API key required" : "none (dev)"}`);
+    console.log(`  auth:      ${apiKeys ? "API key required" : "none (dev)"}`);
     console.log(`  metrics:   GET /metrics\n`);
   });
 

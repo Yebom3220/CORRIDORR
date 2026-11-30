@@ -9,6 +9,7 @@ import { liveness, hashCorridor, type Corridor, type LivenessState } from "@corr
 import {
   compareAmounts,
   fail,
+  constantTimeEqual,
   isSettleableAmount,
   ok,
   subAmounts,
@@ -213,6 +214,12 @@ export interface ExecuteOptions {
    */
   owner?: string;
   /**
+   * Other `StoredRun.owner` values that mean the same tenant as `owner`, such as
+   * the identity of a key that has since been rotated. Read only when `owner`
+   * is set; new runs always record `owner`.
+   */
+  ownerAliases?: readonly string[];
+  /**
    * Explicit opt-in allowing manifest-trusted routes on a public network without
    * on-chain attestation.
    */
@@ -356,6 +363,16 @@ interface AttemptContext {
   readonly option?: RouteCandidate;
   readonly info: AttemptInfo;
   readonly fallback: AttemptFallback;
+}
+
+/** Whether a stored run belongs to the tenant calling `execute()`. */
+function sameTenant(stored: string | undefined, opts: ExecuteOptions): boolean {
+  if (stored === undefined) return false;
+  let same = false;
+  for (const candidate of [opts.owner, ...(opts.ownerAliases ?? [])]) {
+    if (candidate !== undefined && constantTimeEqual(stored, candidate)) same = true;
+  }
+  return same;
 }
 
 /**
@@ -534,6 +551,15 @@ async function runAttempt(
   // --- idempotency gate + crash resume ---------------------------------
   const existing = await store.get(intent.idempotencyKey);
   if (existing) {
+    // The key alone is not authorisation: it is caller-chosen and often
+    // guessable. Without this, one tenant could read another's result, or
+    // resume its run with a different intent, by reusing the key.
+    if (opts.owner !== undefined && !sameTenant(existing.owner, opts)) {
+      return fail(
+        "IDEMPOTENCY_CONFLICT",
+        `idempotencyKey ${intent.idempotencyKey} is already in use`,
+      );
+    }
     if (existing.state === "completed") {
       return ok(toResult(existing, [existing.state]));
     }
