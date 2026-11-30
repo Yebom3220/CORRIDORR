@@ -20,6 +20,10 @@
 //                 pair per day, tagged with STELLAR_NETWORK. Where the ECB lists both
 //                 currencies, the sample records whether the two sources agree. The source
 //                 changes once a day, so the step reads it at most once an hour.
+//   rate_daily_summary
+//                 `createDailySummaryCollectorStep` (#595). Once per UTC day, summarises the
+//                 last 7 complete days per series (min, P25, median, P75, max, count) into
+//                 `rate_daily_summaries` and rewrites RATE_SUMMARY_FILE for STELLAR_NETWORK.
 //   rate_pruning  `createPruningCollectorStep` (#599). Once per UTC day, deletes raw samples
 //                 older than RATE_RETENTION_DAYS whole days (default 90, at least 7), in
 //                 batches, and only for days whose daily summary has been written. Daily
@@ -45,6 +49,7 @@
 //   RATE_COLLECTOR_JITTER_MS=5000                # 0 to 5 seconds jitter (default)
 //   RATE_COLLECTOR_RUN_ON_START=1                # run on startup (default 1)
 //   RATE_RETENTION_DAYS=90                       # days of raw samples kept (default 90, min 7)
+//   RATE_SUMMARY_FILE=rate-summaries.json        # published daily summaries
 
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
@@ -58,6 +63,7 @@ import {
   collectDexTrades,
   collectReferenceFx,
   consoleLogger,
+  createDailySummaryCollectorStep,
   createPruningCollectorStep,
   loadDexPairsConfig,
   loadReferenceFxPairsConfig,
@@ -287,7 +293,17 @@ async function main(): Promise<void> {
     );
     process.exit(2);
   }
-  // Pruning collects nothing, so it is added after the check above. It does work only on the
+  // Summaries and pruning collect nothing, so they are added after the check above.
+  // Summaries come first: pruning deletes only days that have one.
+  const summaryFile = process.env.RATE_SUMMARY_FILE?.trim() || "rate-summaries.json";
+  steps.push(
+    createDailySummaryCollectorStep(history, {
+      network,
+      path: summaryFile,
+      logger: consoleLogger,
+    }),
+  );
+  // Pruning It does work only on the
   // first tick of each UTC day.
   steps.push(createPruningCollectorStep(pool, { retentionDays, logger: consoleLogger }));
 
@@ -309,6 +325,7 @@ async function main(): Promise<void> {
   console.log(`  dex pairs:   ${dexPairs.length} from ${dexPairsPath}`);
   console.log(`  fx pairs:    ${referenceFxPairs.length} from ${referenceFxPairsPath}`);
   console.log(`  retention:   ${retentionDays} days of raw samples (pruned daily)`);
+  console.log(`  summaries:   ${summaryFile}`);
   console.log(`  steps:       ${steps.map((s) => s.name).join(", ")}\n`);
 
   for (const sig of ["SIGTERM", "SIGINT"] as const) {

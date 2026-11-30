@@ -15,3 +15,7 @@ contracts/target/
 # `cargo test` run, never read back by test code, not meant to be committed.
 contracts/*/test_snapshots/
 coverage
+
+# Written by the rate collector
+rate-summaries.json
+rate-summaries.json.tmp

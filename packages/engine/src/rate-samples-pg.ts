@@ -185,6 +185,8 @@ export interface ListRateSamplesFilter {
   since?: number | Date | string;
   /** Inclusive upper bound on `sampled_at`. */
   until?: number | Date | string;
+  /** Exclusive upper bound on `sampled_at`, e.g. the midnight that ends a day. */
+  before?: number | Date | string;
   /** Leave out samples flagged as outliers. Default: include them. */
   excludeOutliers?: boolean;
   /** At most this many rows (1 to 10,000). Unset returns every match. */
@@ -515,6 +517,8 @@ export class PostgresRateHistoryStore {
       w.add("sampled_at", ">=", toDate(filter.since, "since").toISOString());
     if (filter.until !== undefined)
       w.add("sampled_at", "<=", toDate(filter.until, "until").toISOString());
+    if (filter.before !== undefined)
+      w.add("sampled_at", "<", toDate(filter.before, "before").toISOString());
     if (filter.excludeOutliers) w.raw("not outlier");
 
     let limit = "";
