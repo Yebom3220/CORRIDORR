@@ -85,6 +85,25 @@ still going when the next one is due makes that next one skip. The reference
 FX source changes once a day, so that step reads it at most once an hour and
 a repeat of the same day stores nothing. The settings are in `.env.example`.
 
+### Mainnet prices
+
+Run a second collector with `STELLAR_NETWORK=public` (and, for its published
+file, its own `RATE_SUMMARY_FILE`). It may share the database: every sample and
+summary carries its network, and the planner reads only the network the
+corridor settles on.
+
+No registry is deployed on mainnet yet, so SEP-38 prices come from the anchors
+`config/sep38-anchors.json` lists for `public`. Today that is `mint.zeam.money`,
+the only anchor in the fleet whose `stellar.toml` named an
+`ANCHOR_QUOTE_SERVER` on mainnet when checked on 2026-11-30; the others either
+named none or did not answer. Collection only reads public endpoints.
+
+**No mainnet anchor price is being stored yet.** On 2026-11-30 Zeam's
+`GET /price` for USDC to BRL did not add up (`total_price` 0.18 times
+`buy_amount` 17 is 3.06, against a `sell_amount` of 100), so the collector
+refused it and logged why. The same run stored mainnet DEX trades and reference
+FX rates tagged `public`.
+
 ## Daily summary
 
 Per RFC 0004 §3, a daily summary per pair is the **min, P25, median, P75,

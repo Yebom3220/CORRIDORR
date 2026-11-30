@@ -1399,7 +1399,11 @@ describe("corridor routes (#619)", () => {
         registry: registry(["a.example", "c.example"]),
         fetch: fetchSpy,
         rateHistory: rateHistoryFrom({
-          list: async (f) => (f.anchorDomain === "c.example" ? history("1500") : []),
+          // Prices exist only on the network the corridors settle on.
+          list: async (f) =>
+            f.anchorDomain === "c.example" && f.network === corridors[0]!.settlement.network
+              ? history("1500")
+              : [],
         }),
         now: () => NOW,
       });
@@ -1421,6 +1425,7 @@ describe("corridor routes (#619)", () => {
         },
       });
       const samples = await source({
+        network: "public",
         receivingDomain: "c.example",
         sellAsset: "stellar:USDC:GISSUER",
         buyAsset: "iso4217:NGN",
@@ -1428,6 +1433,7 @@ describe("corridor routes (#619)", () => {
       });
       expect(filters).toEqual([
         {
+          network: "public",
           anchorDomain: "c.example",
           sellAsset: "stellar:USDC:GISSUER",
           buyAsset: "iso4217:NGN",
