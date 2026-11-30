@@ -254,6 +254,7 @@ export {
   DEFAULT_BLOCKED_REPORT_LIMIT,
   parseRetentionDays,
   calculateRetentionCutoff,
+  utcDayString,
   PRUNE_RATE_SAMPLES_SQL,
   SELECT_UNSUMMARIZED_DAYS_SQL,
   pruneRateSamples,
@@ -263,3 +264,17 @@ export {
   type RatePruningStepOptions,
   type UnsummarizedDayRecord,
 } from "./rate-pruning";
+export {
+  DEFAULT_SUMMARY_BACKFILL_DAYS,
+  DEFAULT_SUMMARY_FILE_DAYS,
+  createDailySummaryCollectorStep,
+  summariseRateDay,
+  summariseSamples,
+  toPublishedSummaries,
+  writeRateSummaryFile,
+  type PublishedRateSummary,
+  type RateSummaryFileOptions,
+  type RateSummaryStepOptions,
+  type RateSummaryStore,
+  type SummariseDayResult,
+} from "./rate-daily-summary";

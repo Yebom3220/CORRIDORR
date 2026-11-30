@@ -91,6 +91,19 @@ Per RFC 0004 §3, a daily summary per pair is the **min, P25, median, P75,
 max and sample count** (`rate_daily_summaries`), published as JSON so
 anyone can check the numbers the router uses.
 
+The collector computes it on its first tick of each UTC day
+(`packages/engine/src/rate-daily-summary.ts`): every series' last 7 complete
+days, so a short outage heals itself. `pnpm rate:summary [YYYY-MM-DD]` computes
+one day by hand, and running a day again replaces its rows. Percentiles use the
+"lower" method of `rate-percentile.ts`, so every figure is a rate that was
+observed. Flagged outliers are counted but not priced.
+
+The JSON (`RATE_SUMMARY_FILE`, default `rate-summaries.json`) holds the last 30
+days of one network (`STELLAR_NETWORK`) as an array of `{ pair, date, source,
+sampleCount, min, p25, median, p75, max }`. `source` carries the anchor domain
+where there is one, and a day with no usable sample is left out. Host the file
+and set the web app's `RATE_SUMMARIES_URL` to it.
+
 ## Minimum-data rule
 
 An anchor gets the `estimated` price label only with at least 7 days of
@@ -106,8 +119,7 @@ read raw samples. Daily summaries are kept forever.
 Once a day the collector deletes older samples in batches
 (`packages/engine/src/rate-pruning.ts`), and only for a series and UTC day
 whose daily summary has been written after the samples were recorded. A day
-with no summary keeps all its raw samples. Until a job writes daily summaries,
-nothing is pruned. The details are in
+with no summary keeps all its raw samples. The details are in
 [operations.md](operations.md#rate-history).
 
 ## Links

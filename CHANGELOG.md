@@ -7,6 +7,12 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) once it reache
 
 ## [Unreleased]
 
+### Added — daily rate summary (#595)
+
+- The rate collector writes min, P25, median, P75, max and count per series and day to
+  `rate_daily_summaries`, and publishes the last 30 days as JSON (`RATE_SUMMARY_FILE`).
+  `pnpm rate:summary [day]` computes one day. Pruning of old raw samples now takes effect.
+
 ### Added — rate samples from our own completed payments (#594)
 
 - `EngineDeps.rateHistory` records `amount_out / amount_in` of each completed payment as an
