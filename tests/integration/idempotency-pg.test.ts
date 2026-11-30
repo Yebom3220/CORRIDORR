@@ -244,6 +244,21 @@ run("PostgresIdempotencyStore (live Postgres)", () => {
     expect((await s.get("k-no-gap"))?.estimateGap).toBeUndefined();
   });
 
+  it("reassignOwner() moves only the named owners and put() never changes one (#266)", async () => {
+    const s = store();
+    await s.create({ ...newRun("k-raw"), owner: "raw-secret" });
+    await s.create({ ...newRun("k-other"), owner: "someone-else" });
+    await s.create(newRun("k-none"));
+
+    expect(await s.reassignOwner(["raw-secret", "tenant:acme"], "tenant:acme")).toBe(1);
+    await s.put({ ...newRun("k-raw"), state: "completed", version: 1, owner: "raw-secret" });
+
+    expect((await s.get("k-raw"))?.owner).toBe("tenant:acme");
+    expect((await s.get("k-other"))?.owner).toBe("someone-else");
+    expect((await s.get("k-none"))?.owner).toBeUndefined();
+    expect(await s.reassignOwner([], "tenant:acme")).toBe(0);
+  });
+
   it("round-trips settlementKind and settlementRef (adapter and stellar)", async () => {
     const s = store();
     await s.create(newRun("k-adapter"));

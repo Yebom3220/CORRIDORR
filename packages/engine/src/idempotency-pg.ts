@@ -303,6 +303,18 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     return result.rows.map(toRun);
   }
 
+  /** Leaves `updated_at` alone: renaming an owner is not activity on the run. */
+  async reassignOwner(from: readonly string[], to: string): Promise<number> {
+    if (from.length === 0) return 0;
+    const result = await this.db.query<{ idempotency_key: string }>(
+      `update corridor_runs set owner = $1
+        where owner = any($2::text[]) and owner <> $1
+        returning idempotency_key`,
+      [to, [...from]],
+    );
+    return result.rows.length;
+  }
+
   async getResolution(key: string): Promise<OutOfBandResolution | undefined> {
     const result = await this.db.query<{
       idempotency_key: string;

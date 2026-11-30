@@ -39,12 +39,13 @@ The system protects four primary asset classes:
 - **Description & Threat:** Authentication tokens issued to tenants accessing the HTTP API (`POST /payments`, `GET /payments/:key`). Leaked or compromised tokens allow unauthorized payment requests or tenant data exfiltration.
 - **Mitigations:**
   - **Rate Limiting Preceding Authentication:** To eliminate unmetered credential guessing at line rate, token bucket rate limits are enforced _before_ credential checks ([`packages/service/src/index.ts:173`](../packages/service/src/index.ts#L173), [`packages/service/src/index.ts:527`](../packages/service/src/index.ts#L527)). Unrecognized bearer tokens bucket to the client IP.
-  - **Constant-Time Comparison:** Configured API keys are checked using constant-time string comparisons ([`packages/service/src/index.ts:786`](../packages/service/src/index.ts#L786)), mitigating timing side-channel attacks during token validation.
-  - **Tenant Isolation & Ownership Pinning:** Ownership of payment runs is bound at creation to the authenticated bearer token ([`packages/service/src/index.ts:796`](../packages/service/src/index.ts#L796)). Payment lookups enforce strict tenant matching, preventing cross-tenant information disclosure.
+  - **Constant-Time Comparison:** Configured API keys are checked using constant-time string comparisons ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)), mitigating timing side-channel attacks during token validation.
+  - **Tenant Isolation & Ownership Pinning:** A run is bound at creation to the authenticated key's tenant, stored as `tenant:<name>` or, for a bare key, its SHA-256 digest, never the token ([`packages/service/src/api-keys.ts`](../packages/service/src/api-keys.ts)). Lookups, and `POST /payments` on an existing key, refuse any other tenant ([`packages/engine/src/run.ts`](../packages/engine/src/run.ts)).
+  - **Rotation & Revocation:** Named keys carry an id, a tenant and an optional expiry, so a key can be replaced with an overlap window and then revoked (`docs/operations.md` §3).
   - **Error Sanitization:** Internal error messages carrying sensitive upstream anchor URLs, credentials, or internal paths are scrubbed down to coarse error codes before reaching clients ([`packages/service/src/index.ts:803`](../packages/service/src/index.ts#L803)).
 - **Known Gaps (Open Questions):**
   - _How should granular, capability-based API keys (e.g., corridor-scoped, read-only vs execute) be structured as tenant scale increases?_
-  - _What key-lifecycle interface should automate scheduled tenant key rotation without service interruptions?_
+  - _Should keys be issued and revoked at runtime rather than through process configuration and a restart?_
 
 ### 1.4 Registry Integrity
 
