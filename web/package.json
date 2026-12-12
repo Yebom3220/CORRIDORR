@@ -16,7 +16,7 @@
     "test:e2e": "playwright test e2e/send-flow.spec.ts"
   },
   "dependencies": {
-    "@stellar/stellar-sdk": "^17.4.0",
+    "@stellar/stellar-sdk": "^17.5.0",
     "clsx": "^2.1.1",
     "lucide-react": "^1.78.0",
     "next": "^16.4.6",
